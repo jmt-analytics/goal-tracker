@@ -146,11 +146,52 @@ dialog::backdrop{background:rgba(15,15,20,.45)}
 body.is-dragging,body.is-dragging *{cursor:grabbing!important;user-select:none;-webkit-user-select:none}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
 .toggle{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2)}
+
+/* tabs */
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-top:2px}
+.tabs button{border:0;background:none;padding:10px 14px 9px;font-weight:600;font-size:14.5px;color:var(--ink-3);border-bottom:2px solid transparent;margin-bottom:-1px;display:flex;gap:7px;align-items:center}
+.tabs button:hover{color:var(--ink)}
+.tabs button.on{color:var(--ink);border-bottom-color:var(--accent)}
+.count{font:600 11px/1 var(--font);background:var(--accent);color:var(--accent-ink);border-radius:99px;padding:3px 6px;min-width:18px;text-align:center}
+.count.warn{background:var(--warn);color:#fff}
+
+/* to-do list */
+.addbox{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:12px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px;margin-top:18px}
+.addrow{display:flex;gap:8px}
+.addrow input[type=text]{flex:1;min-width:0}
+.addrow input[type=date]{flex:0 0 170px;width:170px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:99px;padding:4px 11px;font-size:12.5px;font-weight:500;color:var(--ink-2)}
+.chip:hover{border-color:var(--ink-3)}
+.chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.sec-head.sm{margin-bottom:8px}
+.sec-head.sm h2{font-size:18px}
+.tlist{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+.titem{display:flex;align-items:flex-start;gap:12px;padding:11px 14px;border-top:1px solid var(--line)}
+.titem:first-child{border-top:0}
+.tcheck{width:22px;height:22px;border-radius:99px;border:2px solid var(--ink-3);background:transparent;display:grid;place-items:center;flex:0 0 auto;padding:0;margin-top:1px;color:var(--accent-ink)}
+.tcheck:hover{border-color:var(--accent);background:var(--accent-soft)}
+.titem.done .tcheck{background:var(--accent);border-color:var(--accent)}
+.tbody{flex:1;min-width:0;border:0;background:none;text-align:left;padding:0;display:flex;gap:12px;align-items:baseline}
+.ttext{flex:1;min-width:0}
+.ttitle{display:block;font-weight:500;overflow-wrap:anywhere}
+.titem.done .ttitle{text-decoration:line-through;color:var(--ink-3)}
+.tnotes{display:block;font-size:13px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tdue{font-size:12.5px;color:var(--ink-3);white-space:nowrap;font-variant-numeric:tabular-nums;flex:0 0 auto}
+.tdue.over{color:var(--warn);font-weight:600}
+.tdue.today{color:var(--accent);font-weight:600}
+.tempty{padding:12px 14px;color:var(--ink-3);font-size:13.5px;border:1.5px dashed var(--line);border-radius:var(--radius)}
+.disclose{border:0;background:none;padding:0;font:inherit;color:inherit;display:flex;align-items:baseline;gap:8px}
+.disclose .chev{display:inline-block;transition:transform .15s;color:var(--ink-3)}
+.disclose.open .chev{transform:rotate(90deg)}
 @media (max-width:560px){
   .brand{font-size:19px}
   header.top{gap:8px}
   .grid{grid-template-columns:1fr}
   .hide-sm{display:none}
+  .addrow{flex-wrap:wrap}
+  .addrow input[type=text]{flex:1 1 100%}
+  .addrow input[type=date]{flex:1 1 auto;width:auto}
 }
 </style>
 </head>
@@ -218,8 +259,23 @@ function normalizeGoal(g){
   return o;
 }
 
+function normalizeTodo(t){
+  const notes = t.notes == null ? "" : String(t.notes).trim();
+  return { title:String(t.title || "").trim(), notes: notes || null, due_date: t.due_date || null,
+           done: !!t.done, done_at: t.done ? (t.done_at || new Date().toISOString()) : null };
+}
+
 class DemoStore {
-  constructor(){ this.kind = "demo"; this.db = store_get(DEMO_KEY) || {goals:[], entries:[]}; }
+  constructor(){ this.kind = "demo"; this.db = store_get(DEMO_KEY) || {goals:[], entries:[]}; if (!this.db.todos) this.db.todos = []; }
+  async listTodos(){ return [...this.db.todos]; }
+  async saveTodo(t){
+    const row = normalizeTodo(t), now = new Date().toISOString();
+    if (t.id){ const i = this.db.todos.findIndex(x => x.id === t.id);
+      this.db.todos[i] = {...this.db.todos[i], ...row, updated_at:now}; this._save(); return {...this.db.todos[i]}; }
+    const n = {id:uuid(), ...row, created_at:now, updated_at:now}; this.db.todos.push(n); this._save(); return {...n};
+  }
+  async deleteTodo(id){ this.db.todos = this.db.todos.filter(t => t.id !== id); this._save(); }
+  async deleteDoneTodos(){ this.db.todos = this.db.todos.filter(t => !t.done); this._save(); }
   _save(){ store_set(DEMO_KEY, this.db); }
   async listYear(y){
     return { goals: this.db.goals.filter(g => g.year === y),
@@ -282,6 +338,14 @@ class CloudStore {
     this._chk(await q);
   }
   async years(){ const d = this._chk(await this.sb.from("goals").select("year")); return [...new Set(d.map(r => r.year))]; }
+  async listTodos(){ return this._chk(await this.sb.from("todos").select("*").order("due_date", {ascending:true, nullsFirst:false}).order("created_at").limit(5000)); }
+  async saveTodo(t){
+    const row = normalizeTodo(t);
+    if (t.id) return this._chk(await this.sb.from("todos").update(row).eq("id", t.id).select().single());
+    return this._chk(await this.sb.from("todos").insert(row).select().single());
+  }
+  async deleteTodo(id){ this._chk(await this.sb.from("todos").delete().eq("id", id)); }
+  async deleteDoneTodos(){ this._chk(await this.sb.from("todos").delete().eq("done", true)); }
   async signOut(){ await this.sb.auth.signOut(); }
 }
 
@@ -294,8 +358,12 @@ const S = {
   store: null, user: null,
   year: today.getFullYear(), month: today.getMonth()+1,
   goals: [], entries: [], showArchived: !!prefs.showArchived, years: [],
+  tab: location.hash === "#todo" ? "todo" : location.hash === "#goals" ? "goals" : (prefs.tab === "todo" ? "todo" : "goals"),
+  todos: [], todosLoaded: false, todoError: null,
+  weekStart: prefs.weekStart === "sun" ? "sun" : "mon", showDone: !!prefs.showDone,
+  todoDraft: "", todoDraftDate: null,
 };
-function savePrefs(){ store_set(PREF_KEY, {showArchived:S.showArchived}); }
+function savePrefs(){ store_set(PREF_KEY, {showArchived:S.showArchived, tab:S.tab, weekStart:S.weekStart, showDone:S.showDone}); }
 
 async function load(){
   try {
@@ -303,7 +371,17 @@ async function load(){
     S.goals = goals; S.entries = entries;
     S.years = await S.store.years();
   } catch(err){ toast("Couldn't load: " + err.message, 5000); }
+  if (!S.todosLoaded) await loadTodos();
   render();
+}
+
+async function loadTodos(){
+  try { S.todos = await S.store.listTodos(); S.todoError = null; }
+  catch(err){
+    S.todos = [];
+    S.todoError = /todos/i.test(err.message) && /(does not exist|schema cache|could not find)/i.test(err.message) ? "setup" : err.message;
+  }
+  S.todosLoaded = true;
 }
 
 /* ---------------------------------------------------------------------
@@ -384,24 +462,34 @@ const ICON = {
 
 function render(){
   const app = $("#app");
-  const vis = sortGoals(S.goals.filter(g => S.showArchived || !g.archived));
-  const yearly = vis.filter(isYearly);
-  const monthly = vis.filter(g => appliesToMonth(g, S.month));
-  const anyMonthly = vis.some(g => g.timeframe === "monthly");
-  const isCurYear = S.year === today.getFullYear();
+  app.innerHTML = headerHTML() + (S.tab === "todo" ? todoHTML() : goalsHTML());
+  if (S.tab === "todo"){
+    const ti = $("#tadd-title"); if (ti) ti.value = S.todoDraft;
+    return;
+  }
+  // scroll selected month chip into view on small screens
+  const ms = $(".months"), on = $(".months .on");
+  if (ms && on) ms.scrollLeft = on.offsetLeft - ms.offsetLeft - ms.clientWidth/2 + on.offsetWidth/2;
+}
 
-  app.innerHTML = `
-  <header class="top">
-    <div class="brand">Goal Tracker ${S.store.kind === "demo" ? '<span class="badge" title="Data is saved only in this browser">Demo</span>' : ""}</div>
-    <div class="yearnav" aria-label="Year">
-      <button class="iconbtn" data-act="year" data-d="-1" aria-label="Previous year">${ICON.left}</button>
-      <span>${S.year}</span>
-      <button class="iconbtn" data-act="year" data-d="1" aria-label="Next year">${ICON.right}</button>
-    </div>
-    <button class="btn primary" data-act="new" aria-label="New goal">${ICON.plus}<span class="hide-sm">New goal</span></button>
-    <div class="menu">
-      <button class="iconbtn" data-act="menu" aria-label="More options" aria-haspopup="true">${ICON.dots}</button>
-      <div class="menu-pop hidden" id="mainmenu">
+function headerHTML(){
+  const isTodo = S.tab === "todo";
+  const b = todoBounds();
+  const dueNow = S.todos.filter(t => !t.done && t.due_date && t.due_date <= b.today);
+  const overdue = dueNow.some(t => t.due_date < b.today);
+  const doneCount = S.todos.filter(t => t.done).length;
+  const account = S.store.kind === "demo"
+    ? `<button data-act="${isTodo ? "tsample" : "sample"}">Add sample ${isTodo ? "to-dos" : "goals"}</button><button data-act="cleardemo">Clear demo data</button>${CLOUD_CONFIGURED ? '<button data-act="leavedemo">Leave demo, sign in</button>' : ""}`
+    : `<div class="label">${esc(S.user?.email || "")}</div><button data-act="signout">Sign out</button>`;
+  const menuItems = isTodo ? `
+        <div class="label">Download to-dos</div>
+        <button data-act="texport" data-fmt="xlsx">Excel workbook (.xlsx)</button>
+        <button data-act="texport" data-fmt="csv">CSV (.csv)</button>
+        <hr>
+        <button data-act="weekstart">Week starts on ${S.weekStart === "sun" ? "Sunday" : "Monday"} · switch</button>
+        <button data-act="tshowdone">${S.showDone ? "Hide" : "Show"} completed to-dos</button>
+        ${doneCount ? `<button data-act="tclear">Clear ${doneCount} completed…</button>` : ""}`
+    : `
         <div class="label">Download ${S.year}</div>
         <button data-act="export" data-fmt="xlsx">Excel workbook (.xlsx)</button>
         <button data-act="export" data-fmt="csv-summary">Summary (.csv)</button>
@@ -410,15 +498,37 @@ function render(){
         <button data-act="export" data-fmt="xlsx-all">Excel workbook, all years</button>
         <hr>
         <button data-act="copyyear">Copy goals to ${S.year+1}…</button>
-        <button data-act="archived">${S.showArchived ? "Hide" : "Show"} archived goals</button>
+        <button data-act="archived">${S.showArchived ? "Hide" : "Show"} archived goals</button>`;
+  return `
+  <header class="top">
+    <div class="brand">Goal Tracker ${S.store.kind === "demo" ? '<span class="badge" title="Data is saved only in this browser">Demo</span>' : ""}</div>
+    ${isTodo ? "" : `<div class="yearnav" aria-label="Year">
+      <button class="iconbtn" data-act="year" data-d="-1" aria-label="Previous year">${ICON.left}</button>
+      <span>${S.year}</span>
+      <button class="iconbtn" data-act="year" data-d="1" aria-label="Next year">${ICON.right}</button>
+    </div>
+    <button class="btn primary" data-act="new" aria-label="New goal">${ICON.plus}<span class="hide-sm">New goal</span></button>`}
+    <div class="menu">
+      <button class="iconbtn" data-act="menu" aria-label="More options" aria-haspopup="true">${ICON.dots}</button>
+      <div class="menu-pop hidden" id="mainmenu">${menuItems}
         <hr>
-        ${S.store.kind === "demo"
-          ? `<button data-act="sample">Add sample goals</button><button data-act="cleardemo">Clear demo data</button>${CLOUD_CONFIGURED ? '<button data-act="leavedemo">Leave demo, sign in</button>' : ""}`
-          : `<div class="label">${esc(S.user?.email || "")}</div><button data-act="signout">Sign out</button>`}
+        ${account}
       </div>
     </div>
   </header>
+  <nav class="tabs" role="tablist" aria-label="Views">
+    <button role="tab" aria-selected="${!isTodo}" class="${isTodo ? "" : "on"}" data-act="tab" data-tab="goals">Goals</button>
+    <button role="tab" aria-selected="${isTodo}" class="${isTodo ? "on" : ""}" data-act="tab" data-tab="todo">To-do${dueNow.length ? ` <span class="count ${overdue ? "warn" : ""}" title="${dueNow.length} due today${overdue ? " or overdue" : ""}">${dueNow.length}</span>` : ""}</button>
+  </nav>`;
+}
 
+function goalsHTML(){
+  const vis = sortGoals(S.goals.filter(g => S.showArchived || !g.archived));
+  const yearly = vis.filter(isYearly);
+  const monthly = vis.filter(g => appliesToMonth(g, S.month));
+  const anyMonthly = vis.some(g => g.timeframe === "monthly");
+  const isCurYear = S.year === today.getFullYear();
+  return `
   <section class="block">
     <div class="sec-head"><h2>Year goals</h2><span class="meta">${yearly.length ? `${yearly.filter(g=>pct(g)>=100).length} of ${yearly.length} complete` : ""}</span></div>
     ${yearly.length ? `<div class="grid" data-tf="yearly">${yearly.map(g => cardHTML(g, null, yearly.length > 1)).join("")}</div>`
@@ -434,10 +544,232 @@ function render(){
       : emptyHTML(anyMonthly ? `No monthly goals scheduled for ${MONTHS[S.month-1]}.` : `No monthly goals for ${S.year} yet.`, "monthly")}
   </section>
   `;
-  // scroll selected month chip into view on small screens
-  const ms = $(".months"), on = $(".months .on");
-  if (ms && on) ms.scrollLeft = on.offsetLeft - ms.offsetLeft - ms.clientWidth/2 + on.offsetWidth/2;
 }
+
+/* ---------------------------------------------------------------------
+   To-do list
+   Open items are grouped by deadline:
+     Today      – due today, plus anything overdue
+     This week  – due after today, up to the end of this week
+     This month – due after this week, up to the end of this month
+     Other      – due later, or no deadline
+   --------------------------------------------------------------------- */
+const parseYMD = s => { const [y,m,d] = String(s).split("-").map(Number); return new Date(y, m-1, d); };
+function todoBounds(){
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth(), d = now.getDate(), dow = now.getDay();
+  const toWeekEnd = S.weekStart === "sun" ? 6 - dow : (7 - dow) % 7;   // Sat or Sun
+  return { today: ymd(now), tomorrow: ymd(new Date(y, m, d+1)),
+           weekEnd: ymd(new Date(y, m, d + toWeekEnd)), monthEnd: ymd(new Date(y, m+1, 0)), year: y };
+}
+function bucketOf(t, b){
+  if (!t.due_date) return "other";
+  if (t.due_date <= b.today) return "today";
+  if (t.due_date <= b.weekEnd) return "week";
+  if (t.due_date <= b.monthEnd) return "month";
+  return "other";
+}
+const BUCKET_LABEL = {today:"Today", week:"This week", month:"This month", other:"Other"};
+const sortTodos = list => list.slice().sort((a,b) =>
+  (a.due_date ? 0 : 1) - (b.due_date ? 0 : 1) || String(a.due_date||"").localeCompare(String(b.due_date||"")) || String(a.created_at||"").localeCompare(String(b.created_at||"")));
+function fmtDay(s, b, opts){
+  const d = parseYMD(s);
+  return d.toLocaleDateString(undefined, {...opts, ...(d.getFullYear() !== b.year ? {year:"numeric"} : {})});
+}
+function dueLabel(t, b){
+  if (!t.due_date) return {text:"No deadline", cls:""};
+  if (t.due_date < b.today) return {text:`Overdue · ${fmtDay(t.due_date, b, {month:"short", day:"numeric"})}`, cls:"over"};
+  if (t.due_date === b.today) return {text:"Today", cls:"today"};
+  if (t.due_date === b.tomorrow) return {text:"Tomorrow", cls:""};
+  if (t.due_date <= b.weekEnd) return {text:fmtDay(t.due_date, b, {weekday:"long"}), cls:""};
+  return {text:fmtDay(t.due_date, b, {weekday:"short", month:"short", day:"numeric"}), cls:""};
+}
+
+function todoItemHTML(t, b){
+  const due = t.done ? {text: t.done_at ? `Done ${fmtDay(ymd(new Date(t.done_at)), b, {month:"short", day:"numeric"})}` : "Done", cls:""} : dueLabel(t, b);
+  return `<div class="titem ${t.done ? "done" : ""}">
+    <button class="tcheck" data-act="ttoggle" data-tid="${t.id}" role="checkbox" aria-checked="${t.done}" aria-label="${t.done ? "Mark not done" : "Mark done"}: ${esc(t.title)}">${t.done ? ICON.check : ""}</button>
+    <button class="tbody" data-act="tedit" data-tid="${t.id}" title="Edit">
+      <span class="ttext"><span class="ttitle">${esc(t.title)}</span>${t.notes ? `<span class="tnotes">${esc(t.notes)}</span>` : ""}</span>
+      <span class="tdue ${due.cls}">${esc(due.text)}</span>
+    </button>
+  </div>`;
+}
+
+function todoChips(b, cur){
+  const chips = [["Today", b.today], ["Tomorrow", b.tomorrow]];
+  if (b.weekEnd > b.tomorrow) chips.push(["End of week", b.weekEnd]);
+  if (b.monthEnd > b.weekEnd) chips.push(["End of month", b.monthEnd]);
+  chips.push(["No deadline", ""]);
+  return chips.map(([l, v]) => `<button type="button" class="chip ${cur === v ? "on" : ""}" data-act="tchip" data-date="${v}">${l}</button>`).join("");
+}
+
+function todoHTML(){
+  if (S.todoError === "setup") return `<section class="block"><div class="panel" style="max-width:none">
+    <h1 style="font-size:22px">One-time setup for the to-do list</h1>
+    <p>Your database doesn't have the to-do table yet. In Supabase, open <strong>SQL Editor → New query</strong>, paste the <em>TO-DO LIST</em> section from the end of <code>schema.sql</code> (or the whole file — it's safe to re-run), click <strong>Run</strong>, then reload this page.</p>
+    <button class="btn primary" onclick="location.reload()">Reload</button></div></section>`;
+  if (S.todoError) return `<section class="block"><div class="msg">Couldn't load your to-dos: ${esc(S.todoError)}</div>
+    <p><button class="btn" data-act="treload">Try again</button></p></section>`;
+
+  const b = todoBounds();
+  if (S.todoDraftDate === null) S.todoDraftDate = b.today;
+  const open = sortTodos(S.todos.filter(t => !t.done));
+  const done = S.todos.filter(t => t.done).sort((x,y) => String(y.done_at||"").localeCompare(String(x.done_at||"")));
+  const groups = {today:[], week:[], month:[], other:[]};
+  for (const t of open) groups[bucketOf(t, b)].push(t);
+  const overdueN = groups.today.filter(t => t.due_date < b.today).length;
+  const meta = {
+    today: fmtDay(b.today, b, {weekday:"long", month:"short", day:"numeric"}) + (overdueN ? ` · ${overdueN} overdue` : ""),
+    week: b.weekEnd > b.today ? `through ${fmtDay(b.weekEnd, b, {weekday:"short", month:"short", day:"numeric"})}` : "",
+    month: b.monthEnd > b.weekEnd ? `through ${fmtDay(b.monthEnd, b, {month:"short", day:"numeric"})}` : "",
+    other: "Later, or no deadline",
+  };
+  const emptyText = {
+    today: "Nothing due today.",
+    week: b.weekEnd > b.today ? "Nothing else due this week." : "Today is the last day of the week.",
+    month: b.monthEnd > b.weekEnd ? "Nothing else due this month." : "This week runs to the end of the month.",
+    other: "Nothing further out.",
+  };
+  const shownDone = done.slice(0, 100);
+
+  return `
+  <form class="addbox" id="tadd" autocomplete="off">
+    <div class="addrow">
+      <input type="text" id="tadd-title" name="title" maxlength="300" placeholder="Add a to-do…" aria-label="New to-do">
+      <input type="date" id="tadd-date" name="due" value="${esc(S.todoDraftDate)}" aria-label="Deadline">
+      <button type="submit" class="btn primary">${ICON.plus}<span>Add</span></button>
+    </div>
+    <div class="chips" id="tadd-chips">${todoChips(b, S.todoDraftDate)}</div>
+  </form>
+
+  ${["today","week","month","other"].map(k => `
+  <section class="block">
+    <div class="sec-head sm"><h2>${BUCKET_LABEL[k]}</h2><span class="meta">${groups[k].length ? `${groups[k].length} · ` : ""}${esc(meta[k])}</span></div>
+    ${groups[k].length ? `<div class="tlist">${groups[k].map(t => todoItemHTML(t, b)).join("")}</div>` : `<div class="tempty">${esc(emptyText[k])}</div>`}
+  </section>`).join("")}
+
+  ${done.length ? `
+  <section class="block">
+    <div class="sec-head sm"><button class="disclose ${S.showDone ? "open" : ""}" data-act="tshowdone" aria-expanded="${S.showDone}">
+      <span class="chev">${ICON.right}</span><h2>Completed</h2><span class="meta">${done.length}</span></button>
+      ${S.showDone ? `<span class="spacer"></span><button class="btn small" data-act="tclear">Clear completed</button>` : ""}</div>
+    ${S.showDone ? `<div class="tlist">${shownDone.map(t => todoItemHTML(t, b)).join("")}</div>
+      ${done.length > shownDone.length ? `<p class="note">Showing the ${shownDone.length} most recent. The rest are in the download.</p>` : ""}` : ""}
+  </section>` : ""}
+  `;
+}
+
+function refreshChips(){
+  const box = $("#tadd-chips"); if (box) box.innerHTML = todoChips(todoBounds(), S.todoDraftDate);
+}
+
+async function addTodo(){
+  const ti = $("#tadd-title"), title = (ti?.value || "").trim();
+  if (!title){ ti && ti.focus(); return; }
+  const due = $("#tadd-date")?.value || "";
+  try {
+    const t = await S.store.saveTodo({title, notes:null, due_date: due || null, done:false});
+    S.todos.push(t); S.todoDraft = "";
+    S.todoDraftDate = due;
+    render();
+    toast(`Added to ${BUCKET_LABEL[bucketOf(t, todoBounds())]}`);
+    const n = $("#tadd-title"); n && n.focus();
+  } catch(err){ toast("Couldn't save: " + err.message, 5000); }
+}
+
+async function toggleTodo(t, fromUndo){
+  if (!t) return;
+  const prev = {done:t.done, done_at:t.done_at};
+  t.done = !t.done; t.done_at = t.done ? new Date().toISOString() : null;
+  render();
+  try {
+    Object.assign(t, await S.store.saveTodo(t));
+    if (t.done && !fromUndo) toast(`Done · ${t.title}`, 4500, {label:"Undo", fn: () => toggleTodo(t, true)});
+  } catch(err){ Object.assign(t, prev); render(); toast("Couldn't save: " + err.message, 5000); }
+}
+
+function openTodoEditor(t){
+  const b = todoBounds();
+  openDialog(`<form class="dlg" id="tform" novalidate>
+    <h3>Edit to-do</h3>
+    <label class="f">To-do<input type="text" name="title" maxlength="300" required value="${esc(t.title)}"></label>
+    <label class="f">Deadline
+      <div class="row" style="align-items:center"><input type="date" name="due" value="${esc(t.due_date || "")}"><button type="button" class="linkbtn" id="t-nodue" style="flex:0 0 auto">No deadline</button></div></label>
+    <label class="f">Notes <span class="note" style="font-weight:400">(optional)</span><textarea name="notes" rows="3" maxlength="2000">${esc(t.notes || "")}</textarea></label>
+    <label class="toggle"><input type="checkbox" name="done" ${t.done ? "checked" : ""}> Done</label>
+    <div class="note">Added ${t.created_at ? esc(fmtStamp(t.created_at)) : ""}${t.done && t.done_at ? ` · completed ${esc(fmtStamp(t.done_at))}` : ""}${!t.done ? ` · in <strong>${BUCKET_LABEL[bucketOf(t, b)]}</strong>` : ""}</div>
+    <div class="msg hidden" id="terr"></div>
+    <div class="foot"><button type="button" class="btn danger left" id="t-del">Delete</button><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save</button></div>
+  </form>`, d => {
+    $("#t-nodue", d).onclick = () => { $("[name=due]", d).value = ""; };
+    $("#t-del", d).onclick = async () => {
+      if (!confirm(`Delete "${t.title}"?`)) return;
+      try { await S.store.deleteTodo(t.id); S.todos = S.todos.filter(x => x.id !== t.id); dlg.close(); render(); toast("To-do deleted"); }
+      catch(ex){ toast(ex.message, 5000); }
+    };
+    $("#tform").addEventListener("submit", async e => {
+      e.preventDefault();
+      const f = new FormData(e.target), err = $("#terr", d);
+      const title = String(f.get("title")).trim();
+      if (!title){ err.textContent = "Give the to-do a name."; err.classList.remove("hidden"); return; }
+      const done = f.get("done") === "on";
+      try {
+        const saved = await S.store.saveTodo({...t, title, notes:String(f.get("notes")), due_date:String(f.get("due")) || null,
+          done, done_at: done ? (t.done ? t.done_at : new Date().toISOString()) : null});
+        Object.assign(t, saved); dlg.close(); render(); toast("To-do updated");
+      } catch(ex){ err.textContent = "Couldn't save: " + ex.message; err.classList.remove("hidden"); }
+    });
+  });
+}
+
+function todoRows(){
+  const b = todoBounds();
+  return sortTodos(S.todos).map(t => ({
+    "To-do": t.title, "Notes": t.notes || "", "Deadline": t.due_date || "",
+    "Section": t.done ? "Completed" : BUCKET_LABEL[bucketOf(t, b)],
+    "Status": t.done ? "Done" : (t.due_date && t.due_date < b.today ? "Overdue" : "Open"),
+    "Completed at": t.done_at ? fmtStamp(t.done_at) : "", "Added": t.created_at ? fmtStamp(t.created_at) : "" }));
+}
+function exportTodos(fmt){
+  const rows = todoRows(); if (!rows.length) return toast("No to-dos to export yet");
+  const stamp = ymd(new Date());
+  if (fmt === "csv") return download(`todos-${stamp}.csv`, toCSV(rows), "text/csv;charset=utf-8");
+  download(`todos-${stamp}.xlsx`, makeXLSX([{name:"To-dos", rows}]));
+}
+
+async function addSampleTodos(){
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
+  const day = n => ymd(new Date(y, m, d + n));
+  const b = todoBounds();
+  const samples = [
+    {title:"Pay the electric bill", due_date:day(-1)},
+    {title:"Call the dentist", due_date:day(0), notes:"Ask about a Saturday appointment"},
+    {title:"Pick up dry cleaning", due_date:day(1)},
+    {title:"Book flights for the holidays", due_date:b.weekEnd},
+    {title:"Renew car registration", due_date:b.monthEnd},
+    {title:"Clean out the garage", due_date:null},
+  ];
+  try { for (const s of samples) S.todos.push(await S.store.saveTodo({done:false, ...s})); render(); toast("Sample to-dos added"); }
+  catch(ex){ toast(ex.message, 5000); }
+}
+
+/* Quick-add box: keep the draft across re-renders, and keep the chips in sync with the date */
+document.addEventListener("input", ev => {
+  if (ev.target.id === "tadd-title") S.todoDraft = ev.target.value;
+  if (ev.target.id === "tadd-date"){ S.todoDraftDate = ev.target.value; refreshChips(); }
+});
+document.addEventListener("submit", ev => {
+  if (ev.target.id !== "tadd") return;
+  ev.preventDefault(); addTodo();
+});
+/* When the app comes back to the foreground (e.g. on your phone the next day),
+   re-sort into Today / This week / … and pick up changes made on other devices. */
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible" || !S.store || dlg.open) return;
+  if (S.todoDraftDate && S.todoDraftDate < ymd(new Date())) S.todoDraftDate = null;  // a new day: default back to today
+  if (S.tab === "todo") await loadTodos();
+  render();
+});
 
 function emptyHTML(text, timeframe){
   return `<div class="empty"><p>${esc(text)}</p><button class="btn" data-act="new" data-tf="${timeframe}">${ICON.plus} Add a ${timeframe === "yearly" ? "year" : "monthly"} goal</button></div>`;
@@ -514,9 +846,33 @@ document.addEventListener("click", async ev => {
     case "copyyear": openCopyYear(); break;
     case "sample": await addSampleGoals(); break;
     case "cleardemo":
-      if (confirm("Delete all demo goals and progress in this browser?")){ localStorage.removeItem(DEMO_KEY); S.store = new DemoStore(); await load(); } break;
+      if (confirm("Delete all demo goals and progress in this browser?")){ localStorage.removeItem(DEMO_KEY); S.store = new DemoStore(); S.todosLoaded = false; await load(); } break;
     case "leavedemo": location.href = location.pathname; break;
     case "signout": await S.store.signOut(); location.reload(); break;
+    // to-do list
+    case "tab":
+      S.tab = b.dataset.tab === "todo" ? "todo" : "goals"; savePrefs();
+      history.replaceState(null, "", S.tab === "todo" ? "#todo" : location.pathname + location.search);
+      render(); window.scrollTo(0, 0); break;
+    case "ttoggle": await toggleTodo(S.todos.find(t => t.id === b.dataset.tid)); break;
+    case "tedit": { const t = S.todos.find(x => x.id === b.dataset.tid); if (t) openTodoEditor(t); break; }
+    case "tchip": {
+      S.todoDraftDate = b.dataset.date; const di = $("#tadd-date"); if (di) di.value = b.dataset.date;
+      refreshChips(); const ti = $("#tadd-title"); ti && ti.focus(); break;
+    }
+    case "tshowdone": S.showDone = !S.showDone; savePrefs(); render(); break;
+    case "weekstart": S.weekStart = S.weekStart === "sun" ? "mon" : "sun"; savePrefs(); render();
+      toast(`Weeks now start on ${S.weekStart === "sun" ? "Sunday" : "Monday"}`); break;
+    case "tclear": {
+      const n = S.todos.filter(t => t.done).length;
+      if (!n || !confirm(`Permanently delete ${n} completed to-do${n === 1 ? "" : "s"}?`)) break;
+      try { await S.store.deleteDoneTodos(); S.todos = S.todos.filter(t => !t.done); render(); toast("Completed to-dos cleared"); }
+      catch(err){ toast(err.message, 5000); }
+      break;
+    }
+    case "texport": exportTodos(b.dataset.fmt); break;
+    case "tsample": await addSampleTodos(); break;
+    case "treload": await loadTodos(); render(); break;
   }
 });
 

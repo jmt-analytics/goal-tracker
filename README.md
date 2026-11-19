@@ -1,60 +1,56 @@
 # Goal Tracker
 
-A personal goal tracker that runs in the browser on any device. Year-long and monthly goals, progress logging, pace tracking, and Excel/CSV export, backed by a private Supabase (PostgreSQL) database.
+A personal goal tracker and to-do list that works on phone, tablet and computer. It's a single web page hosted on GitHub Pages, with data stored in a private Supabase database.
+
+**Live app:** https://YOUR-USERNAME.github.io/goal-tracker/
+(add `#todo` to the address to open straight to the to-do list)
 
 ## Features
 
-- **Year goals and monthly goals.** Monthly goals can repeat every month (optionally for a range of months, e.g. March–October) or belong to one specific month.
-- **Two kinds of goals.** A number to reach (e.g. 24 books, 600 miles), logged in amounts with a date and note, or a simple done / not done.
-- **Pace tracking.** Each progress bar shows where you'd be at an even pace through the period, with an "on pace" / "behind pace" status.
-- **Month-by-month view.** Repeating monthly goals show a 12-month strip of results.
-- **Full editing.** Add, edit, archive or delete goals, and review or delete individual progress entries.
-- **Export.** Excel workbook (Summary, Progress log and Goals sheets) for one year or all years, plus CSV summary and log files.
-- **New year rollover.** Copy goals into the next year with progress reset.
-- **Demo mode.** Try the app without a database; data stays in that browser only.
-- Works on phones, tablets and computers, in light and dark mode.
+### Goals
+- **Year goals** that last all year, and **monthly goals** that either repeat each month (optionally only for some months, e.g. Mar–Oct) or belong to one month.
+- Each goal is either **a number to reach** (books, miles, workouts…) or **done / not done**.
+- Progress bars with a pace marker showing where you'd be at an even pace.
+- One-tap **+1**, a history of every entry with the time it was logged, and undo.
+- Drag to reorder (works on touch screens and with the keyboard).
+- Archive goals, and copy goals into next year.
+
+### To-do list
+- Add items with an optional deadline, using the shortcuts **Today**, **Tomorrow**, **End of week**, **End of month** and **No deadline**, or any date.
+- Items sort themselves into **Today** (including overdue items), **This week**, **This month** and **Other**, and move along as the days pass.
+- Check items off with undo; completed items collapse into their own section.
+- The tab shows a count of what's due today.
+
+### Your data
+- Download goals and progress as **Excel** (Summary, Progress log, Goals) or **CSV**, for one year or all years. To-dos download separately.
+- Query everything directly in Supabase's SQL Editor or from your own tools (Excel, Power BI, Python, etc.).
+- **Demo mode** lets you try the app with data stored only in your browser.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `index.html` | The whole app |
+| `config.js` | Supabase project URL and publishable (anon) key |
+| `schema.sql` | Database tables, security rules and a summary view (run in the Supabase SQL Editor) |
+| `SETUP.md` | Step-by-step setup and usage guide |
 
 ## How it works
 
-| File | Purpose |
-|---|---|
-| `index.html` | The entire app: plain HTML, CSS and JavaScript, no build step |
-| `config.js` | Supabase project URL and public (anon) key |
-| `schema.sql` | Database tables, row-level security rules and a summary view |
-| `SETUP.md` | Step-by-step setup guide |
-
-The app is a static page hosted on GitHub Pages. It talks directly to Supabase using [supabase-js](https://github.com/supabase/supabase-js). Sign-in uses Supabase Auth with email and password, and public sign-ups are disabled.
-
-## Security
-
-The key in `config.js` is Supabase's public **anon / publishable** key, which is designed to be visible in web pages. Data is protected by PostgreSQL row-level security: each row can only be read or changed by the signed-in user who owns it.
-
-Never commit the database password or the `service_role` (secret) key to this repository.
+- **Front end:** one HTML file with plain JavaScript. There's no build step and no frameworks; the only library loaded is the [Supabase JS client](https://github.com/supabase/supabase-js).
+- **Back end:** [Supabase](https://supabase.com) (PostgreSQL) on the free plan, with email/password sign-in and new sign-ups turned off.
+- **Security:** row-level security means only the signed-in owner can read or change their rows. The key in `config.js` is the publishable key, which is designed to be public. The database password and `service_role` key are never stored in this repository.
+- **Hosting:** GitHub Pages, serving from the `main` branch root.
 
 ## Setup
 
-See [SETUP.md](SETUP.md). In short:
+See [SETUP.md](SETUP.md) for the full walkthrough. In short:
 
 1. Create a Supabase project and run `schema.sql` in the SQL Editor.
-2. Create a user under **Authentication → Users** and turn off new sign-ups.
-3. Put the project URL and anon key in `config.js`.
-4. Enable GitHub Pages: **Settings → Pages → Deploy from a branch → main → / (root)**.
-5. Set Supabase's **Authentication → URL Configuration → Site URL** to the Pages address.
+2. Add your user under **Authentication → Users**, and turn off new sign-ups.
+3. Put the project URL and publishable key in `config.js`.
+4. Upload `index.html` and `config.js` here and turn on GitHub Pages.
 
-To try it locally without a database, open `index.html` and choose **Try demo mode**. If `config.js` is filled in, add `?demo=1` to the address instead.
+## Updating
 
-## Data model
-
-**`goals`**: one row per goal: year, title, notes, category, timeframe (`yearly` / `monthly`), recurrence (`recurring` / `once`), month or month range, measure (`numeric` / `checkbox`), target, unit, archived flag.
-
-**`progress_entries`**: one row per logged entry: goal, period year and month (blank for year goals), date, amount, note. For done / not done goals, an entry of `1` means done.
-
-**`goal_period_summary`** (view): one row per goal per period with total progress and percent complete.
-
-```sql
-select * from goal_period_summary where year = 2027 order by timeframe, title, period_month;
-```
-
-## License
-
-Personal project; no license granted.
+Edit a file on GitHub with the pencil icon, or upload a replacement with the same name. The live site updates within a minute or two. If an update adds database tables, `SETUP.md` explains what to run in Supabase.
