@@ -55,6 +55,9 @@ header.top{display:flex;align-items:center;gap:12px;padding:18px 0 10px;flex-wra
 .menu-pop button:hover{background:var(--surface-2)}
 .menu-pop hr{border:0;border-top:1px solid var(--line);margin:6px 4px}
 .menu-pop .label{font-size:12px;color:var(--ink-3);padding:6px 12px 2px}
+.menu-pop .daypick{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;padding:4px 8px 6px}
+.menu-pop .daypick button{padding:7px 0;text-align:center;font-size:12.5px;font-weight:500;border:1px solid var(--line);border-radius:8px;color:var(--ink-2)}
+.menu-pop .daypick button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 
 /* sections */
 section.block{margin-top:22px}
@@ -67,6 +70,11 @@ section.block{margin-top:22px}
 .months button{border:1px solid var(--line);background:var(--surface);border-radius:99px;padding:6px 12px;font-size:13px;font-weight:500;color:var(--ink-2);flex:0 0 auto;position:relative}
 .months button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .months button.now::after{content:"";position:absolute;top:3px;right:5px;width:5px;height:5px;border-radius:99px;background:var(--accent)}
+.weeknav{display:flex;align-items:center;gap:8px;padding:2px 0 10px;flex-wrap:wrap}
+.weeknav .wk{display:flex;align-items:center;gap:2px;background:var(--surface);border:1px solid var(--line);border-radius:99px;padding:3px}
+.weeknav .wk span{font-weight:500;font-size:13.5px;min-width:128px;text-align:center;color:var(--ink)}
+.weeknav .wk span.now::after{content:"";display:inline-block;width:5px;height:5px;border-radius:99px;background:var(--accent);margin-left:6px;vertical-align:middle}
+.weeknav .iconbtn[disabled]{opacity:.3;cursor:default}
 
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 14px 12px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px;min-width:0}
@@ -210,6 +218,13 @@ body.is-dragging,body.is-dragging *{cursor:grabbing!important;user-select:none;-
 
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 const MON = MONTHS.map(m => m.slice(0,3));
+const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+/** Week start day, 0 = Sunday … 6 = Saturday. Older saved settings used "sun"/"mon". */
+function weekStartPref(v){
+  if (v === "sun") return 0;
+  const n = Number(v);
+  return v !== "mon" && v !== null && v !== undefined && Number.isInteger(n) && n >= 0 && n <= 6 ? n : 1;
+}
 const CFG = window.GOAL_TRACKER_CONFIG || {};
 const CLOUD_CONFIGURED = !!(CFG.supabaseUrl && CFG.supabaseAnonKey);
 const DEMO_KEY = "goal-tracker-demo-v1";
@@ -251,6 +266,7 @@ function normalizeGoal(g){
   for (const k of GOAL_FIELDS) o[k] = g[k] ?? null;
   o.archived = !!g.archived; o.sort_order = g.sort_order || 0;
   if (o.timeframe === "yearly"){ o.recurrence = null; o.month = null; o.start_month = null; o.end_month = null; }
+  else if (o.timeframe === "weekly"){ o.recurrence = "recurring"; o.month = null; }
   else if (o.recurrence === "once"){ o.start_month = null; o.end_month = null; }
   else { o.month = null; }
   if (o.measure === "checkbox"){ o.target = null; o.unit = null; }
@@ -360,9 +376,11 @@ const S = {
   goals: [], entries: [], showArchived: !!prefs.showArchived, years: [],
   tab: location.hash === "#todo" ? "todo" : location.hash === "#goals" ? "goals" : (prefs.tab === "todo" ? "todo" : "goals"),
   todos: [], todosLoaded: false, todoError: null,
-  weekStart: prefs.weekStart === "sun" ? "sun" : "mon", showDone: !!prefs.showDone,
+  weekStart: weekStartPref(prefs.weekStart), showDone: !!prefs.showDone,
   todoDraft: "", todoDraftDate: null,
+  week: null,   // start date (YYYY-MM-DD) of the week shown in "Weekly goals"
 };
+S.week = defaultWeek(S.year);
 function savePrefs(){ store_set(PREF_KEY, {showArchived:S.showArchived, tab:S.tab, weekStart:S.weekStart, showDone:S.showDone}); }
 
 async function load(){
@@ -388,13 +406,61 @@ async function loadTodos(){
    Calculations
    --------------------------------------------------------------------- */
 const isYearly = g => g.timeframe === "yearly";
+const isWeekly = g => g.timeframe === "weekly";
 function appliesToMonth(g, m){
   if (g.timeframe !== "monthly") return false;
   if (g.recurrence === "once") return g.month === m;
   return m >= g.start_month && m <= g.end_month;
 }
-function periodEntries(g, month){
-  const pm = isYearly(g) ? null : month;
+
+/* ---- Weeks ----------------------------------------------------------
+   A week is identified by its first day ("YYYY-MM-DD"), and starts on
+   any day you choose (the "Week starts on" setting, shared with To-do).
+   A week belongs to the year that holds most of its days (4 or more),
+   so Dec 29 – Jan 4 counts as week 1 of the new year.
+   Weekly progress is stored with period_month blank; which week an
+   entry counts toward comes from its date.                          */
+function dateOf(s){ const [y,m,d] = String(s).split("-").map(Number); return new Date(y, m-1, d); }
+function addDays(s, n){ const d = dateOf(s); d.setDate(d.getDate() + n); return ymd(d); }
+function weekStartOf(d){
+  const x = typeof d === "string" ? dateOf(d) : new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const back = (x.getDay() - S.weekStart + 7) % 7;
+  x.setDate(x.getDate() - back); return ymd(x);
+}
+function weekMid(w){ return addDays(w, 3); }             // always in the week's own year
+function weekYear(w){ return dateOf(weekMid(w)).getFullYear(); }
+function weeksOfYear(y){
+  const out = [], last = weekStartOf(`${y}-12-28`);
+  for (let w = weekStartOf(`${y}-01-04`); w <= last; w = addDays(w, 7)) out.push(w);
+  return out;
+}
+function defaultWeek(y){
+  const cur = weekStartOf(new Date());
+  if (weekYear(cur) === y) return cur;
+  const ws = weeksOfYear(y);
+  return y < weekYear(cur) ? ws[ws.length-1] : ws[0];
+}
+function weekLabel(w, withYear){
+  const a = dateOf(w), b = dateOf(addDays(w, 6));
+  const md = d => d.toLocaleDateString(undefined, {month:"short", day:"numeric"});
+  const tail = withYear ? `, ${b.getFullYear()}` : "";
+  return a.getMonth() === b.getMonth() ? `${md(a)} – ${b.getDate()}${tail}` : `${md(a)} – ${md(b)}${tail}`;
+}
+function appliesToWeek(g, w){
+  if (!isWeekly(g) || !w || weekYear(w) !== g.year) return false;
+  const m = dateOf(weekMid(w)).getMonth() + 1;
+  return m >= g.start_month && m <= g.end_month;
+}
+/** period_month to store on a new entry: the month for monthly goals, blank otherwise */
+const entryMonth = (g, period) => g.timeframe === "monthly" ? period : null;
+
+/** `period` is the month (1-12) for monthly goals, the week's start date for weekly goals, ignored for yearly */
+function periodEntries(g, period){
+  if (isWeekly(g)){
+    const end = addDays(period, 6);
+    return S.entries.filter(e => e.goal_id === g.id && e.period_year === g.year && e.entry_date >= period && e.entry_date <= end);
+  }
+  const pm = isYearly(g) ? null : period;
   return S.entries.filter(e => e.goal_id === g.id && e.period_year === g.year && (e.period_month ?? null) === pm);
 }
 function progress(g, month){ return periodEntries(g, month).reduce((s,e) => s + Number(e.amount||0), 0); }
@@ -410,6 +476,11 @@ function elapsedFrac(g, month){
     if (y < ty) return 1; if (y > ty) return null;
     const start = new Date(y,0,1), end = new Date(y+1,0,1);
     return (today - start) / (end - start);
+  }
+  if (isWeekly(g)){
+    const t = ymd(today), end = addDays(month, 6);
+    if (t > end) return 1; if (t < month) return null;
+    return (Math.round((dateOf(t) - dateOf(month)) / 864e5) + 0.5) / 7;
   }
   const tm = today.getMonth()+1;
   if (y < ty || (y === ty && month < tm)) return 1;
@@ -435,13 +506,15 @@ function statusOf(g, month){
 function defaultEntryDate(g, month){
   const y = g.year;
   if (isYearly(g)) return y === today.getFullYear() ? ymd(today) : (y < today.getFullYear() ? `${y}-12-31` : `${y}-01-01`);
+  if (isWeekly(g)){ const t = ymd(today), end = addDays(month, 6); return t < month ? month : t > end ? end : t; }
   if (y === today.getFullYear() && month === today.getMonth()+1) return ymd(today);
   const isPast = new Date(y, month, 0) < today;
   return isPast ? ymd(new Date(y, month, 0)) : `${y}-${pad2(month)}-01`;
 }
-function periodLabel(g, month){ return isYearly(g) ? String(g.year) : `${MONTHS[month-1]} ${g.year}`; }
+function periodLabel(g, month){ return isYearly(g) ? String(g.year) : isWeekly(g) ? `Week of ${weekLabel(month, true)}` : `${MONTHS[month-1]} ${g.year}`; }
 function scheduleLabel(g){
   if (isYearly(g)) return "Whole year";
+  if (isWeekly(g)) return g.start_month === 1 && g.end_month === 12 ? "Every week" : `Weekly, ${MON[g.start_month-1]}–${MON[g.end_month-1]}`;
   if (g.recurrence === "once") return `${MONTHS[g.month-1]} only`;
   if (g.start_month === 1 && g.end_month === 12) return "Every month";
   return `Monthly, ${MON[g.start_month-1]}–${MON[g.end_month-1]}`;
@@ -486,7 +559,9 @@ function headerHTML(){
         <button data-act="texport" data-fmt="xlsx">Excel workbook (.xlsx)</button>
         <button data-act="texport" data-fmt="csv">CSV (.csv)</button>
         <hr>
-        <button data-act="weekstart">Week starts on ${S.weekStart === "sun" ? "Sunday" : "Monday"} · switch</button>
+<div class="label">Week starts on</div>
+        <div class="daypick" role="group" aria-label="Week starts on">${DAYS.map((dn,i) => `<button data-act="weekstart" data-day="${i}" class="${S.weekStart===i?"on":""}" aria-pressed="${S.weekStart===i}" title="${dn}" aria-label="${dn}">${dn.slice(0,2)}</button>`).join("")}</div>
+        <hr>
         <button data-act="tshowdone">${S.showDone ? "Hide" : "Show"} completed to-dos</button>
         ${doneCount ? `<button data-act="tclear">Clear ${doneCount} completed…</button>` : ""}`
     : `
@@ -498,7 +573,10 @@ function headerHTML(){
         <button data-act="export" data-fmt="xlsx-all">Excel workbook, all years</button>
         <hr>
         <button data-act="copyyear">Copy goals to ${S.year+1}…</button>
-        <button data-act="archived">${S.showArchived ? "Hide" : "Show"} archived goals</button>`;
+        <button data-act="archived">${S.showArchived ? "Hide" : "Show"} archived goals</button>
+        <hr>
+        <div class="label">Week starts on</div>
+        <div class="daypick" role="group" aria-label="Week starts on">${DAYS.map((dn,i) => `<button data-act="weekstart" data-day="${i}" class="${S.weekStart===i?"on":""}" aria-pressed="${S.weekStart===i}" title="${dn}" aria-label="${dn}">${dn.slice(0,2)}</button>`).join("")}</div>`;
   return `
   <header class="top">
     <div class="brand">Goal Tracker ${S.store.kind === "demo" ? '<span class="badge" title="Data is saved only in this browser">Demo</span>' : ""}</div>
@@ -527,12 +605,23 @@ function goalsHTML(){
   const yearly = vis.filter(isYearly);
   const monthly = vis.filter(g => appliesToMonth(g, S.month));
   const anyMonthly = vis.some(g => g.timeframe === "monthly");
+  const weekly = vis.filter(g => appliesToWeek(g, S.week));
+  const anyWeekly = vis.some(isWeekly);
+  const ws = weeksOfYear(S.year), wi = ws.indexOf(S.week), curWeek = weekStartOf(new Date());
   const isCurYear = S.year === today.getFullYear();
   return `
   <section class="block">
-    <div class="sec-head"><h2>Year goals</h2><span class="meta">${yearly.length ? `${yearly.filter(g=>pct(g)>=100).length} of ${yearly.length} complete` : ""}</span></div>
-    ${yearly.length ? `<div class="grid" data-tf="yearly">${yearly.map(g => cardHTML(g, null, yearly.length > 1)).join("")}</div>`
-      : emptyHTML(`No goals for the whole of ${S.year} yet.`, "yearly")}
+    <div class="sec-head"><h2>Weekly goals</h2><span class="meta">Week ${wi + 1}${weekly.length ? ` · ${weekly.filter(g=>pct(g,S.week)>=100).length} of ${weekly.length} complete` : ""}</span></div>
+    <div class="weeknav">
+      <div class="wk" aria-label="Week">
+        <button class="iconbtn" data-act="week" data-d="-1" aria-label="Previous week" ${wi <= 0 ? "disabled" : ""}>${ICON.left}</button>
+        <span class="${S.week === curWeek ? "now" : ""}">${esc(weekLabel(S.week))}</span>
+        <button class="iconbtn" data-act="week" data-d="1" aria-label="Next week" ${wi >= ws.length-1 ? "disabled" : ""}>${ICON.right}</button>
+      </div>
+      ${S.week !== curWeek && ws.includes(curWeek) ? `<button class="btn small" data-act="week" data-d="0">This week</button>` : ""}
+    </div>
+    ${weekly.length ? `<div class="grid" data-tf="weekly">${weekly.map(g => cardHTML(g, S.week, weekly.length > 1)).join("")}</div>`
+      : emptyHTML(anyWeekly ? `No weekly goals scheduled for this week.` : `No weekly goals for ${S.year} yet.`, "weekly")}
   </section>
 
   <section class="block">
@@ -542,6 +631,12 @@ function goalsHTML(){
     </div>
     ${monthly.length ? `<div class="grid" data-tf="monthly">${monthly.map(g => cardHTML(g, S.month, monthly.length > 1)).join("")}</div>`
       : emptyHTML(anyMonthly ? `No monthly goals scheduled for ${MONTHS[S.month-1]}.` : `No monthly goals for ${S.year} yet.`, "monthly")}
+  </section>
+
+  <section class="block">
+    <div class="sec-head"><h2>Year goals</h2><span class="meta">${yearly.length ? `${yearly.filter(g=>pct(g)>=100).length} of ${yearly.length} complete` : ""}</span></div>
+    ${yearly.length ? `<div class="grid" data-tf="yearly">${yearly.map(g => cardHTML(g, null, yearly.length > 1)).join("")}</div>`
+      : emptyHTML(`No goals for the whole of ${S.year} yet.`, "yearly")}
   </section>
   `;
 }
@@ -557,7 +652,7 @@ function goalsHTML(){
 const parseYMD = s => { const [y,m,d] = String(s).split("-").map(Number); return new Date(y, m-1, d); };
 function todoBounds(){
   const now = new Date(), y = now.getFullYear(), m = now.getMonth(), d = now.getDate(), dow = now.getDay();
-  const toWeekEnd = S.weekStart === "sun" ? 6 - dow : (7 - dow) % 7;   // Sat or Sun
+  const toWeekEnd = (S.weekStart + 6 - dow) % 7;   // days left until the last day of the week
   return { today: ymd(now), tomorrow: ymd(new Date(y, m, d+1)),
            weekEnd: ymd(new Date(y, m, d + toWeekEnd)), monthEnd: ymd(new Date(y, m+1, 0)), year: y };
 }
@@ -772,7 +867,7 @@ document.addEventListener("visibilitychange", async () => {
 });
 
 function emptyHTML(text, timeframe){
-  return `<div class="empty"><p>${esc(text)}</p><button class="btn" data-act="new" data-tf="${timeframe}">${ICON.plus} Add a ${timeframe === "yearly" ? "year" : "monthly"} goal</button></div>`;
+  return `<div class="empty"><p>${esc(text)}</p><button class="btn" data-act="new" data-tf="${timeframe}">${ICON.plus} Add a ${timeframe === "yearly" ? "year" : timeframe} goal</button></div>`;
 }
 
 function cardHTML(g, month, draggable){
@@ -784,7 +879,7 @@ function cardHTML(g, month, draggable){
   if (g.measure === "checkbox"){
     body = `<div class="card-actions">
       <button class="check ${p>0?"on":""}" data-act="toggle" data-id="${g.id}" data-m="${month ?? ""}" aria-pressed="${p>0}">
-        <span class="box">${p>0?ICON.check:""}</span>${p>0 ? "Done" : `Mark done for ${isYearly(g) ? g.year : MONTHS[month-1]}`}
+        <span class="box">${p>0?ICON.check:""}</span>${p>0 ? "Done" : `Mark done for ${isYearly(g) ? g.year : isWeekly(g) ? (month === weekStartOf(new Date()) ? "this week" : "the week") : MONTHS[month-1]}`}
       </button>
       <button class="iconbtn" data-act="gmenu" data-id="${g.id}" data-m="${month ?? ""}" aria-label="Goal options">${ICON.dots}</button>
     </div>`;
@@ -829,12 +924,19 @@ document.addEventListener("click", async ev => {
   const pop = $("#mainmenu");
   if (pop && !ev.target.closest(".menu")) pop.classList.add("hidden");
   if (!b || !S.store) return;
-  const act = b.dataset.act, id = b.dataset.id, m = b.dataset.m ? Number(b.dataset.m) : null;
+  // data-m is a month number, or a week's start date for weekly goals
+  const act = b.dataset.act, id = b.dataset.id, m = b.dataset.m ? (b.dataset.m.includes("-") ? b.dataset.m : Number(b.dataset.m)) : null;
   const g = id ? S.goals.find(x => x.id === id) : null;
   if (act !== "menu" && pop) pop.classList.add("hidden");
   switch (act){
-    case "year": S.year += Number(b.dataset.d); S.month = S.year === today.getFullYear() ? today.getMonth()+1 : 1; await load(); break;
+    case "year": S.year += Number(b.dataset.d); S.month = S.year === today.getFullYear() ? today.getMonth()+1 : 1; S.week = defaultWeek(S.year); await load(); break;
     case "month": S.month = m; render(); break;
+    case "week": {
+      const d = Number(b.dataset.d);
+      if (d === 0) S.week = weekStartOf(new Date());
+      else { const ws = weeksOfYear(S.year), i = ws.indexOf(S.week) + d; if (i >= 0 && i < ws.length) S.week = ws[i]; }
+      render(); break;
+    }
     case "menu": pop.classList.toggle("hidden"); break;
     case "new": openGoalEditor(null, b.dataset.tf); break;
     case "log": openLog(g, m); break;
@@ -861,8 +963,15 @@ document.addEventListener("click", async ev => {
       refreshChips(); const ti = $("#tadd-title"); ti && ti.focus(); break;
     }
     case "tshowdone": S.showDone = !S.showDone; savePrefs(); render(); break;
-    case "weekstart": S.weekStart = S.weekStart === "sun" ? "mon" : "sun"; savePrefs(); render();
-      toast(`Weeks now start on ${S.weekStart === "sun" ? "Sunday" : "Monday"}`); break;
+    case "weekstart": {
+      const wasCurrent = S.week === weekStartOf(new Date()), mid = weekMid(S.week);   // stay on the current week, or about the same week
+      const day = Number(b.dataset.day);
+      if (!(day >= 0 && day <= 6) || day === S.weekStart) break;
+      S.weekStart = day; savePrefs();
+      S.week = weekStartOf(wasCurrent ? new Date() : mid); if (weekYear(S.week) !== S.year) S.week = defaultWeek(S.year);
+      render();
+    }
+      toast(`Weeks now start on ${DAYS[S.weekStart]}`); break;
     case "tclear": {
       const n = S.todos.filter(t => t.done).length;
       if (!n || !confirm(`Permanently delete ${n} completed to-do${n === 1 ? "" : "s"}?`)) break;
@@ -880,7 +989,7 @@ document.addEventListener("click", async ev => {
 async function increment(g, month){
   if (!g) return;
   try {
-    const e = await S.store.addEntry({goal_id:g.id, period_year:g.year, period_month:isYearly(g) ? null : month,
+    const e = await S.store.addEntry({goal_id:g.id, period_year:g.year, period_month:entryMonth(g, month),
       entry_date:defaultEntryDate(g, month), amount:1, note:null});
     S.entries.push(e); render();
     toast(`+1${g.unit ? " " + g.unit : ""} · ${g.title} · ${fmtTime(e.created_at || new Date())}`, 4500, {label:"Undo", fn: async () => {
@@ -963,9 +1072,12 @@ async function persistOrder(tf, visibleIds){
 }
 
 async function toggleDone(g, month){
-  const pm = isYearly(g) ? null : month;
+  const pm = entryMonth(g, month);
   try {
-    if (progress(g, month) > 0) await S.store.deletePeriodEntries(g.id, g.year, pm);
+    if (progress(g, month) > 0){
+      if (isWeekly(g)) for (const e of periodEntries(g, month)) await S.store.deleteEntry(e.id);
+      else await S.store.deletePeriodEntries(g.id, g.year, pm);
+    }
     else await S.store.addEntry({goal_id:g.id, period_year:g.year, period_month:pm, entry_date:defaultEntryDate(g, month), amount:1, note:null});
     await load();
   } catch(err){ toast("Couldn't save: " + err.message, 5000); }
@@ -987,7 +1099,7 @@ function openGoalMenu(g, month){
   const n = periodEntries(g, month).length;
   openDialog(`<div class="dlg">
     <h3>${esc(g.title)}</h3>
-    <div class="note">${esc(scheduleLabel(g))} · ${g.measure === "checkbox" ? "Done / not done" : `Target ${fmtNum(g.target)}${g.unit ? " " + esc(g.unit) : ""}`}${isYearly(g) ? "" : ` per month`}</div>
+    <div class="note">${esc(scheduleLabel(g))} · ${g.measure === "checkbox" ? "Done / not done" : `Target ${fmtNum(g.target)}${g.unit ? " " + esc(g.unit) : ""}`}${isYearly(g) ? "" : isWeekly(g) ? " per week" : " per month"}</div>
     <div class="stack" style="display:flex;flex-direction:column;gap:8px">
       <button class="btn" id="m-edit">Edit goal</button>
       <button class="btn" id="m-hist">Progress history for ${esc(periodLabel(g, month))} (${n})</button>
@@ -1027,9 +1139,10 @@ function openGoalEditor(g, presetTf){
       <datalist id="catlist">${cats.map(c => `<option value="${esc(c)}">`).join("")}</datalist></label>
 
     <div class="f" style="display:flex;flex-direction:column;gap:6px"><span class="note" style="font-weight:500;color:var(--ink-2);font-size:13px">Timeframe</span>
-      <div class="seg" data-name="timeframe"><button type="button" data-v="yearly">Whole year</button><button type="button" data-v="monthly">Monthly</button></div></div>
+      <div class="seg" data-name="timeframe"><button type="button" data-v="weekly">Weekly</button><button type="button" data-v="monthly">Monthly</button><button type="button" data-v="yearly">Whole year</button></div></div>
     <div id="monthly-opts" class="f" style="display:flex;flex-direction:column;gap:8px">
-      <div class="seg" data-name="recurrence"><button type="button" data-v="recurring">Repeats each month</button><button type="button" data-v="once">One specific month</button></div>
+      <div id="weekly-note" class="note">Repeats every week (${DAYS[S.weekStart]}–${DAYS[(S.weekStart + 6) % 7]}). Narrow the months below if it only applies part of the year.</div>
+      <div class="seg" id="rec-seg" data-name="recurrence"><button type="button" data-v="recurring">Repeats each month</button><button type="button" data-v="once">One specific month</button></div>
       <div id="rec-range" class="row"><label class="f">From<select name="start_month">${monthOpts(v.start_month)}</select></label><label class="f">Through<select name="end_month">${monthOpts(v.end_month)}</select></label></div>
       <div id="once-month"><label class="f">Month<select name="month">${monthOpts(v.month)}</select></label></div>
     </div>
@@ -1048,15 +1161,20 @@ function openGoalEditor(g, presetTf){
     const orig = {...state, start_month:v.start_month, end_month:v.end_month, month:v.month};
     const sync = () => {
       d.querySelectorAll(".seg").forEach(s => s.querySelectorAll("button").forEach(b => b.classList.toggle("on", state[s.dataset.name] === b.dataset.v)));
-      $("#monthly-opts", d).classList.toggle("hidden", state.timeframe !== "monthly");
-      $("#rec-range", d).classList.toggle("hidden", state.recurrence !== "recurring");
-      $("#once-month", d).classList.toggle("hidden", state.recurrence !== "once");
+      const wk = state.timeframe === "weekly", mo = state.timeframe === "monthly";
+      $("#monthly-opts", d).classList.toggle("hidden", !wk && !mo);
+      $("#weekly-note", d).classList.toggle("hidden", !wk);
+      $("#rec-seg", d).classList.toggle("hidden", !mo);
+      $("#rec-range", d).classList.toggle("hidden", !wk && state.recurrence !== "recurring");
+      $("#once-month", d).classList.toggle("hidden", !mo || state.recurrence !== "once");
       $("#numeric-opts", d).classList.toggle("hidden", state.measure !== "numeric");
-      $("#target-label", d).textContent = state.timeframe === "monthly" ? "Target each month" : "Target for the year";
+      $("#target-label", d).textContent = wk ? "Target each week" : mo ? "Target each month" : "Target for the year";
       const w = $("#tfwarn", d);
       if (w){
         const f = new FormData($("#gform"));
-        const changed = state.timeframe !== orig.timeframe || (state.timeframe === "monthly" && (state.recurrence !== orig.recurrence
+        const changed = state.timeframe !== orig.timeframe
+          || (state.timeframe === "weekly" && (Number(f.get("start_month")) > orig.start_month || Number(f.get("end_month")) < orig.end_month))
+          || (state.timeframe === "monthly" && (state.recurrence !== orig.recurrence
           || (state.recurrence === "once" && Number(f.get("month")) !== orig.month)
           || (state.recurrence === "recurring" && (Number(f.get("start_month")) > orig.start_month || Number(f.get("end_month")) < orig.end_month))));
         w.classList.toggle("hidden", !changed);
@@ -1070,13 +1188,13 @@ function openGoalEditor(g, presetTf){
       e.preventDefault();
       const f = new FormData(e.target), err = $("#gerr", d);
       const out = {...(g || {}), year:v.year, title:String(f.get("title")).trim(), description:String(f.get("description")).trim(),
-        category:String(f.get("category")).trim(), timeframe:state.timeframe, recurrence: state.timeframe === "monthly" ? state.recurrence : null,
+        category:String(f.get("category")).trim(), timeframe:state.timeframe, recurrence: state.timeframe === "monthly" ? state.recurrence : state.timeframe === "weekly" ? "recurring" : null,
         month:Number(f.get("month")), start_month:Number(f.get("start_month")), end_month:Number(f.get("end_month")),
         measure:state.measure, target: state.measure === "numeric" ? Number(f.get("target")) : null, unit:String(f.get("unit") || "").trim(),
         archived: g ? g.archived : false, sort_order: g ? g.sort_order : nextSortOrder() };
       const problem = !out.title ? "Give the goal a name."
         : (out.measure === "numeric" && !(out.target > 0)) ? "Enter a target greater than zero."
-        : (out.timeframe === "monthly" && out.recurrence === "recurring" && out.start_month > out.end_month) ? "The 'From' month must come before the 'Through' month."
+        : (out.timeframe !== "yearly" && out.recurrence === "recurring" && out.start_month > out.end_month) ? "The 'From' month must come before the 'Through' month."
         : null;
       if (problem){ err.textContent = problem; err.classList.remove("hidden"); return; }
       try {
@@ -1086,8 +1204,16 @@ function openGoalEditor(g, presetTf){
           if (saved.recurrence === "once") S.month = saved.month;
           else if (!appliesToMonth(saved, S.month)) S.month = saved.start_month;
         }
+        if (saved.timeframe === "weekly" && !appliesToWeek(saved, S.week)){
+          const w = weeksOfYear(saved.year).find(x => appliesToWeek(saved, x)); if (w) S.week = w;
+        }
         await load();
-      } catch(ex){ err.textContent = "Couldn't save: " + ex.message; err.classList.remove("hidden"); }
+      } catch(ex){
+        err.textContent = /goals_timeframe/.test(ex.message) && state.timeframe === "weekly"
+          ? "Your database needs a one-time update before it can save weekly goals. See \"Adding weekly goals\" in SETUP.md."
+          : "Couldn't save: " + ex.message;
+        err.classList.remove("hidden");
+      }
     });
   });
 }
@@ -1099,7 +1225,7 @@ function openLog(g, month){
     <div class="note">${esc(g.title)} · ${esc(periodLabel(g, month))} · ${fmtNum(p)} of ${fmtNum(g.target)}${g.unit ? " " + esc(g.unit) : ""} so far</div>
     <div class="row">
       <label class="f">Amount${g.unit ? ` (${esc(g.unit)})` : ""}<input type="number" name="amount" step="any" inputmode="decimal" required value="1"></label>
-      <label class="f">Date<input type="date" name="date" required value="${defaultEntryDate(g, month)}"></label>
+      <label class="f">Date<input type="date" name="date" required value="${defaultEntryDate(g, month)}"${isWeekly(g) ? ` min="${month}" max="${addDays(month, 6)}"` : ""}></label>
     </div>
     <label class="f">Note <span class="note" style="font-weight:400">(optional)</span><input type="text" name="note" maxlength="300" placeholder="e.g. Finished 'Middlemarch'"></label>
     <div class="note">Use a negative amount to correct an earlier entry, or remove entries from the goal's history.</div>
@@ -1113,7 +1239,7 @@ function openLog(g, month){
       const f = new FormData(e.target), amount = Number(f.get("amount")), err = $("#lerr", d);
       if (!amount || !isFinite(amount)){ err.textContent = "Enter an amount other than zero."; err.classList.remove("hidden"); return; }
       try {
-        await S.store.addEntry({goal_id:g.id, period_year:g.year, period_month:isYearly(g) ? null : month,
+        await S.store.addEntry({goal_id:g.id, period_year:g.year, period_month:entryMonth(g, month),
           entry_date:String(f.get("date")), amount, note:String(f.get("note")).trim() || null});
         dlg.close(); toast(`Logged ${fmtNum(amount)}${g.unit ? " " + g.unit : ""}`); await load();
       } catch(ex){ err.textContent = "Couldn't save: " + ex.message; err.classList.remove("hidden"); }
@@ -1162,6 +1288,8 @@ function openCopyYear(){
 async function addSampleGoals(){
   const y = S.year;
   const samples = [
+    {title:"Exercise", category:"Health", timeframe:"weekly", recurrence:"recurring", start_month:1, end_month:12, measure:"numeric", target:3, unit:"workouts"},
+    {title:"Call Mom", category:"Family", timeframe:"weekly", recurrence:"recurring", start_month:1, end_month:12, measure:"checkbox"},
     {title:"Read 24 books", category:"Learning", timeframe:"yearly", measure:"numeric", target:24, unit:"books"},
     {title:"Run 600 miles", category:"Health", timeframe:"yearly", measure:"numeric", target:600, unit:"miles"},
     {title:"Plan a family vacation", category:"Family", timeframe:"yearly", measure:"checkbox"},
@@ -1175,10 +1303,17 @@ async function addSampleGoals(){
     // a little sample progress so the bars mean something
     const lastM = y === today.getFullYear() ? today.getMonth()+1 : (y < today.getFullYear() ? 12 : 0);
     for (let m = 1; m <= lastM; m++){
-      await S.store.addEntry({goal_id:made[0].id, period_year:y, period_month:null, entry_date:`${y}-${pad2(m)}-15`, amount:2, note:null});
-      await S.store.addEntry({goal_id:made[1].id, period_year:y, period_month:null, entry_date:`${y}-${pad2(m)}-20`, amount:45, note:null});
-      await S.store.addEntry({goal_id:made[3].id, period_year:y, period_month:m, entry_date:`${y}-${pad2(m)}-10`, amount: m === lastM ? 5 : 10 + (m%3), note:null});
-      if (m < lastM) await S.store.addEntry({goal_id:made[4].id, period_year:y, period_month:m, entry_date:`${y}-${pad2(m)}-28`, amount:1, note:null});
+      await S.store.addEntry({goal_id:made[2].id, period_year:y, period_month:null, entry_date:`${y}-${pad2(m)}-15`, amount:2, note:null});
+      await S.store.addEntry({goal_id:made[3].id, period_year:y, period_month:null, entry_date:`${y}-${pad2(m)}-20`, amount:45, note:null});
+      await S.store.addEntry({goal_id:made[5].id, period_year:y, period_month:m, entry_date:`${y}-${pad2(m)}-10`, amount: m === lastM ? 5 : 10 + (m%3), note:null});
+      if (m < lastM) await S.store.addEntry({goal_id:made[6].id, period_year:y, period_month:m, entry_date:`${y}-${pad2(m)}-28`, amount:1, note:null});
+    }
+    // weekly samples: the last few weeks up to the current one
+    const cur = weekStartOf(new Date());
+    for (const [i, w] of weeksOfYear(y).filter(w => w <= cur).slice(-4).entries()){
+      const last = w === cur;
+      await S.store.addEntry({goal_id:made[0].id, period_year:y, period_month:null, entry_date:addDays(w, 1), amount: last ? 1 : 2 + (i%2), note:null});
+      if (!last) await S.store.addEntry({goal_id:made[1].id, period_year:y, period_month:null, entry_date:addDays(w, 6), amount:1, note:null});
     }
     toast("Sample goals added"); await load();
   } catch(ex){ toast(ex.message, 5000); }
@@ -1190,13 +1325,15 @@ async function addSampleGoals(){
 function summaryRows(goals, entries){
   const keep = S.entries; S.entries = entries;
   const rows = [];
-  for (const g of goals.slice().sort((a,b) => a.year - b.year || (a.timeframe > b.timeframe ? -1 : a.timeframe < b.timeframe ? 1 : 0) || (a.sort_order||0)-(b.sort_order||0))){
-    const months = isYearly(g) ? [null] : g.recurrence === "once" ? [g.month] : Array.from({length:g.end_month-g.start_month+1}, (_,i) => g.start_month+i);
+  const TF = {weekly:0, monthly:1, yearly:2};
+  for (const g of goals.slice().sort((a,b) => a.year - b.year || (TF[a.timeframe] ?? 9) - (TF[b.timeframe] ?? 9) || (a.sort_order||0)-(b.sort_order||0))){
+    const months = isYearly(g) ? [null] : isWeekly(g) ? weeksOfYear(g.year).filter(w => appliesToWeek(g, w))
+      : g.recurrence === "once" ? [g.month] : Array.from({length:g.end_month-g.start_month+1}, (_,i) => g.start_month+i);
     for (const m of months){
-      const p = progress(g, m);
+      const p = progress(g, m), wk = isWeekly(g), mo = wk ? dateOf(weekMid(m)).getMonth()+1 : m;
       rows.push({
-        "Year": g.year, "Goal": g.title, "Category": g.category || "", "Timeframe": isYearly(g) ? "Yearly" : "Monthly",
-        "Schedule": scheduleLabel(g), "Month": m ? MONTHS[m-1] : "", "Month #": m || "",
+        "Year": g.year, "Goal": g.title, "Category": g.category || "", "Timeframe": isYearly(g) ? "Yearly" : wk ? "Weekly" : "Monthly",
+        "Schedule": scheduleLabel(g), "Month": mo ? MONTHS[mo-1] : "", "Month #": mo || "", "Week of": wk ? m : "",
         "Measure": g.measure === "checkbox" ? "Done / not done" : "Number",
         "Target": g.measure === "checkbox" ? "" : Number(g.target), "Unit": g.unit || "",
         "Progress": g.measure === "checkbox" ? (p > 0 ? "Done" : "Not done") : p,
@@ -1213,7 +1350,7 @@ function entryRows(goals, entries){
   return entries.slice().sort((a,b) => (a.entry_date||"").localeCompare(b.entry_date||"") || (a.created_at||"").localeCompare(b.created_at||"")).map(e => {
     const g = byId[e.goal_id] || {};
     return { "Date": e.entry_date, "Logged at": e.created_at ? fmtStamp(e.created_at) : "", "Goal": g.title || "(deleted goal)", "Category": g.category || "",
-      "Period": e.period_month ? `${MONTHS[e.period_month-1]} ${e.period_year}` : String(e.period_year),
+      "Period": e.period_month ? `${MONTHS[e.period_month-1]} ${e.period_year}` : isWeekly(g) ? `Week of ${weekStartOf(e.entry_date)}` : String(e.period_year),
       "Amount": g.measure === "checkbox" ? "Done" : Number(e.amount), "Unit": g.unit || "", "Note": e.note || "" };
   });
 }
