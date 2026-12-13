@@ -53,4 +53,4 @@ See [SETUP.md](SETUP.md) for the full walkthrough. In short:
 
 ## Updating
 
-Edit a file on GitHub with the pencil icon, or upload a replacement with the same name. The live site updates within a minute or two. If an update adds database tables, `SETUP.md` explains what to run in Supabase.
+Edit a file on GitHub with the pencil icon, or upload a replacement with the same name. The live site updates within a minute or two. If an update adds database tables, `SETUP.md` explains what to run in Supabase. 
