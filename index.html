@@ -91,6 +91,9 @@ section.block{margin-top:22px}
 .nums{display:flex;align-items:baseline;gap:8px;font-size:13px;color:var(--ink-2);flex-wrap:wrap}
 .nums strong{font-size:17px;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
 .nums .status{margin-left:auto;font-weight:500}
+.nums strong.left{font-size:26px;line-height:1.1}
+.nums.sum .status{font-weight:400}
+.nums.sum b{color:var(--ink);font-weight:600}
 .status.ahead,.status.done{color:var(--done)}
 .status.behind{color:var(--warn)}
 .card-actions{display:flex;gap:6px;align-items:center}
@@ -267,6 +270,11 @@ function normalizeGoal(g){
   o.archived = !!g.archived; o.sort_order = g.sort_order || 0;
   if (o.timeframe === "yearly"){ o.recurrence = null; o.month = null; o.start_month = null; o.end_month = null; }
   else if (o.timeframe === "weekly"){ o.recurrence = "recurring"; o.month = null; }
+  else if (o.timeframe === "habit"){
+    // these two columns are only sent for habits, so goals still save on a database without them
+    o.recurrence = "recurring"; o.month = null; o.start_month = null; o.end_month = null; o.measure = "numeric";
+    o.start_date = g.start_date; o.target_history = g.target_history || [];
+  }
   else if (o.recurrence === "once"){ o.start_month = null; o.end_month = null; }
   else { o.month = null; }
   if (o.measure === "checkbox"){ o.target = null; o.unit = null; }
@@ -368,19 +376,29 @@ class CloudStore {
 /* ---------------------------------------------------------------------
    App state
    --------------------------------------------------------------------- */
-const today = new Date();
+let today = new Date();
 const prefs = store_get(PREF_KEY) || {};
+function tabName(t){ return ["goals","habits","todo"].includes(t) ? t : null; }
 const S = {
   store: null, user: null,
   year: today.getFullYear(), month: today.getMonth()+1,
   goals: [], entries: [], showArchived: !!prefs.showArchived, years: [],
-  tab: location.hash === "#todo" ? "todo" : location.hash === "#goals" ? "goals" : (prefs.tab === "todo" ? "todo" : "goals"),
+  tab: tabName(location.hash.slice(1)) || tabName(prefs.tab) || "goals",
   todos: [], todosLoaded: false, todoError: null,
   weekStart: weekStartPref(prefs.weekStart), showDone: !!prefs.showDone,
   todoDraft: "", todoDraftDate: null,
   week: null,   // start date (YYYY-MM-DD) of the week shown in "Weekly goals"
 };
 S.week = defaultWeek(S.year);
+/** Move "today" forward when the app has been left open past midnight,
+    keeping the view on the current week and month if that's where it was. */
+function rollDay(){
+  const was = today; today = new Date();
+  if (ymd(was) === ymd(today)) return;
+  const wk = weekStartOf(today);
+  if (S.week === weekStartOf(was) && weekYear(wk) === S.year) S.week = wk;
+  if (S.year === today.getFullYear() && S.year === was.getFullYear() && S.month === was.getMonth()+1) S.month = today.getMonth()+1;
+}
 function savePrefs(){ store_set(PREF_KEY, {showArchived:S.showArchived, tab:S.tab, weekStart:S.weekStart, showDone:S.showDone}); }
 
 async function load(){
@@ -407,6 +425,8 @@ async function loadTodos(){
    --------------------------------------------------------------------- */
 const isYearly = g => g.timeframe === "yearly";
 const isWeekly = g => g.timeframe === "weekly";
+const isHabit = g => g.timeframe === "habit";
+const byWeek = g => isWeekly(g) || isHabit(g);     // progress is tracked per week
 function appliesToMonth(g, m){
   if (g.timeframe !== "monthly") return false;
   if (g.recurrence === "once") return g.month === m;
@@ -451,12 +471,43 @@ function appliesToWeek(g, w){
   const m = dateOf(weekMid(w)).getMonth() + 1;
   return m >= g.start_month && m <= g.end_month;
 }
+/* ---- Habits ----------------------------------------------------------
+   A habit is a weekly number whose balance runs on from week to week:
+     needed this week = weekly number + what was left at the end of last week
+   What's left is negative after a week with extra, so extra is saved up
+   and a shortfall is added on, with no limit either way. The balance
+   starts at zero in the week of start_date, and each year starts fresh.
+   target_history holds [{from, target}], so changing the weekly number
+   only affects the week of the change onward.                          */
+function appliesToHabitWeek(g, w){ return isHabit(g) && weekYear(w) === g.year && g.start_date <= weekMid(w); }
+function habitTarget(g, w){
+  const h = (g.target_history || []).slice().sort((a,b) => a.from.localeCompare(b.from));
+  if (!h.length) return Number(g.target);
+  return Number((h.filter(x => x.from <= weekMid(w)).pop() || h[0]).target);
+}
+const tidy = n => Math.round(n * 1e6) / 1e6 || 0;      // no 0.30000000000000004, no -0
+function habitNeed(g, w){
+  const wks = weeksOfYear(g.year).filter(x => x <= w && appliesToHabitWeek(g, x));
+  if (!wks.length) return habitTarget(g, w);
+  const base = wks.reduce((n, x) => n + habitTarget(g, x), 0);
+  const done = S.entries.reduce((n, e) => e.goal_id === g.id && e.period_year === g.year && e.entry_date >= wks[0] && e.entry_date < w
+    ? n + Number(e.amount||0) : n, 0);
+  return tidy(base - done);
+}
+const habitLeft = (g, w) => tidy(habitNeed(g, w) - progress(g, w));
+/** Latest week to show: later weeks have no balance yet, because the weeks before them aren't over */
+function habitLastWeek(y){
+  const ws = weeksOfYear(y), cur = weekStartOf(today);
+  return cur < ws[0] ? ws[0] : cur > ws[ws.length-1] ? ws[ws.length-1] : cur;
+}
+function habitWeek(){ const last = habitLastWeek(S.year); return S.week > last ? last : S.week; }
+
 /** period_month to store on a new entry: the month for monthly goals, blank otherwise */
 const entryMonth = (g, period) => g.timeframe === "monthly" ? period : null;
 
 /** `period` is the month (1-12) for monthly goals, the week's start date for weekly goals, ignored for yearly */
 function periodEntries(g, period){
-  if (isWeekly(g)){
+  if (byWeek(g)){
     const end = addDays(period, 6);
     return S.entries.filter(e => e.goal_id === g.id && e.period_year === g.year && e.entry_date >= period && e.entry_date <= end);
   }
@@ -466,6 +517,7 @@ function periodEntries(g, period){
 function progress(g, month){ return periodEntries(g, month).reduce((s,e) => s + Number(e.amount||0), 0); }
 function pct(g, month){
   const p = progress(g, month);
+  if (isHabit(g)){ const need = habitNeed(g, month); return p >= need ? 100 : Math.max(0, p / need * 100); }
   if (g.measure === "checkbox") return p > 0 ? 100 : 0;
   return Math.max(0, Math.min(100, p / Number(g.target) * 100));
 }
@@ -477,7 +529,7 @@ function elapsedFrac(g, month){
     const start = new Date(y,0,1), end = new Date(y+1,0,1);
     return (today - start) / (end - start);
   }
-  if (isWeekly(g)){
+  if (byWeek(g)){
     const t = ymd(today), end = addDays(month, 6);
     if (t > end) return 1; if (t < month) return null;
     return (Math.round((dateOf(t) - dateOf(month)) / 864e5) + 0.5) / 7;
@@ -495,10 +547,11 @@ function statusOf(g, month){
     if (f === 1) return {cls:"behind", text:"Missed"};
     return {cls:"", text:f === null ? "Not started" : "Open"};
   }
-  const t = Number(g.target);
+  const t = isHabit(g) ? habitNeed(g, month) : Number(g.target);
+  if (isHabit(g) && p > t) return {cls:"done", text:`${fmtNum(tidy(p - t))} saved up`};
   if (p >= t) return {cls:"done", text:"Complete"};
   if (f === null) return p > 0 ? {cls:"ahead", text:"Early start"} : {cls:"", text:"Not started"};
-  if (f === 1) return {cls:"behind", text:`Ended ${fmtNum(t - p)} short`};
+  if (f === 1) return {cls:"behind", text:`Ended ${fmtNum(tidy(t - p))} short`};
   const expected = t * f;
   if (p >= expected) return {cls:"ahead", text:"On pace"};
   return {cls:"behind", text:`${fmtNum(Math.ceil((expected - p)*10)/10)} behind pace`};
@@ -506,14 +559,15 @@ function statusOf(g, month){
 function defaultEntryDate(g, month){
   const y = g.year;
   if (isYearly(g)) return y === today.getFullYear() ? ymd(today) : (y < today.getFullYear() ? `${y}-12-31` : `${y}-01-01`);
-  if (isWeekly(g)){ const t = ymd(today), end = addDays(month, 6); return t < month ? month : t > end ? end : t; }
+  if (byWeek(g)){ const t = ymd(today), end = addDays(month, 6); return t < month ? month : t > end ? end : t; }
   if (y === today.getFullYear() && month === today.getMonth()+1) return ymd(today);
   const isPast = new Date(y, month, 0) < today;
   return isPast ? ymd(new Date(y, month, 0)) : `${y}-${pad2(month)}-01`;
 }
-function periodLabel(g, month){ return isYearly(g) ? String(g.year) : isWeekly(g) ? `Week of ${weekLabel(month, true)}` : `${MONTHS[month-1]} ${g.year}`; }
+function periodLabel(g, month){ return isYearly(g) ? String(g.year) : byWeek(g) ? `Week of ${weekLabel(month, true)}` : `${MONTHS[month-1]} ${g.year}`; }
 function scheduleLabel(g){
   if (isYearly(g)) return "Whole year";
+  if (isHabit(g)) return `Habit, ${fmtNum(g.target)}${g.unit ? " " + g.unit : ""} a week`;
   if (isWeekly(g)) return g.start_month === 1 && g.end_month === 12 ? "Every week" : `Weekly, ${MON[g.start_month-1]}–${MON[g.end_month-1]}`;
   if (g.recurrence === "once") return `${MONTHS[g.month-1]} only`;
   if (g.start_month === 1 && g.end_month === 12) return "Every month";
@@ -535,7 +589,7 @@ const ICON = {
 
 function render(){
   const app = $("#app");
-  app.innerHTML = headerHTML() + (S.tab === "todo" ? todoHTML() : goalsHTML());
+  app.innerHTML = headerHTML() + (S.tab === "todo" ? todoHTML() : S.tab === "habits" ? habitsHTML() : goalsHTML());
   if (S.tab === "todo"){
     const ti = $("#tadd-title"); if (ti) ti.value = S.todoDraft;
     return;
@@ -546,13 +600,13 @@ function render(){
 }
 
 function headerHTML(){
-  const isTodo = S.tab === "todo";
+  const isTodo = S.tab === "todo", isHabits = S.tab === "habits";
   const b = todoBounds();
   const dueNow = S.todos.filter(t => !t.done && t.due_date && t.due_date <= b.today);
   const overdue = dueNow.some(t => t.due_date < b.today);
   const doneCount = S.todos.filter(t => t.done).length;
   const account = S.store.kind === "demo"
-    ? `<button data-act="${isTodo ? "tsample" : "sample"}">Add sample ${isTodo ? "to-dos" : "goals"}</button><button data-act="cleardemo">Clear demo data</button>${CLOUD_CONFIGURED ? '<button data-act="leavedemo">Leave demo, sign in</button>' : ""}`
+    ? `<button data-act="${isTodo ? "tsample" : isHabits ? "hsample" : "sample"}">Add sample ${isTodo ? "to-dos" : isHabits ? "habits" : "goals"}</button><button data-act="cleardemo">Clear demo data</button>${CLOUD_CONFIGURED ? '<button data-act="leavedemo">Leave demo, sign in</button>' : ""}`
     : `<div class="label">${esc(S.user?.email || "")}</div><button data-act="signout">Sign out</button>`;
   const menuItems = isTodo ? `
         <div class="label">Download to-dos</div>
@@ -572,8 +626,8 @@ function headerHTML(){
         <div class="label">All years</div>
         <button data-act="export" data-fmt="xlsx-all">Excel workbook, all years</button>
         <hr>
-        <button data-act="copyyear">Copy goals to ${S.year+1}…</button>
-        <button data-act="archived">${S.showArchived ? "Hide" : "Show"} archived goals</button>
+        <button data-act="copyyear">Copy goals and habits to ${S.year+1}…</button>
+        <button data-act="archived">${S.showArchived ? "Hide" : "Show"} archived ${isHabits ? "habits" : "goals"}</button>
         <hr>
         <div class="label">Week starts on</div>
         <div class="daypick" role="group" aria-label="Week starts on">${DAYS.map((dn,i) => `<button data-act="weekstart" data-day="${i}" class="${S.weekStart===i?"on":""}" aria-pressed="${S.weekStart===i}" title="${dn}" aria-label="${dn}">${dn.slice(0,2)}</button>`).join("")}</div>`;
@@ -585,7 +639,7 @@ function headerHTML(){
       <span>${S.year}</span>
       <button class="iconbtn" data-act="year" data-d="1" aria-label="Next year">${ICON.right}</button>
     </div>
-    <button class="btn primary" data-act="new" aria-label="New goal">${ICON.plus}<span class="hide-sm">New goal</span></button>`}
+    <button class="btn primary" data-act="new" aria-label="New ${isHabits ? "habit" : "goal"}">${ICON.plus}<span class="hide-sm">New ${isHabits ? "habit" : "goal"}</span></button>`}
     <div class="menu">
       <button class="iconbtn" data-act="menu" aria-label="More options" aria-haspopup="true">${ICON.dots}</button>
       <div class="menu-pop hidden" id="mainmenu">${menuItems}
@@ -595,7 +649,8 @@ function headerHTML(){
     </div>
   </header>
   <nav class="tabs" role="tablist" aria-label="Views">
-    <button role="tab" aria-selected="${!isTodo}" class="${isTodo ? "" : "on"}" data-act="tab" data-tab="goals">Goals</button>
+    <button role="tab" aria-selected="${!isTodo && !isHabits}" class="${isTodo || isHabits ? "" : "on"}" data-act="tab" data-tab="goals">Goals</button>
+    <button role="tab" aria-selected="${isHabits}" class="${isHabits ? "on" : ""}" data-act="tab" data-tab="habits">Habits</button>
     <button role="tab" aria-selected="${isTodo}" class="${isTodo ? "on" : ""}" data-act="tab" data-tab="todo">To-do${dueNow.length ? ` <span class="count ${overdue ? "warn" : ""}" title="${dueNow.length} due today${overdue ? " or overdue" : ""}">${dueNow.length}</span>` : ""}</button>
   </nav>`;
 }
@@ -639,6 +694,58 @@ function goalsHTML(){
       : emptyHTML(`No goals for the whole of ${S.year} yet.`, "yearly")}
   </section>
   `;
+}
+
+function habitsHTML(){
+  const w = habitWeek(), ws = weeksOfYear(S.year), wi = ws.indexOf(w), last = habitLastWeek(S.year), cur = weekStartOf(today);
+  const all = sortGoals(S.goals.filter(g => isHabit(g) && (S.showArchived || !g.archived)));
+  const list = all.filter(g => appliesToHabitWeek(g, w)), later = all.filter(g => !appliesToHabitWeek(g, w));
+  return `
+  <section class="block">
+    <div class="sec-head"><h2>Habits</h2><span class="meta">Week ${wi + 1}${list.length ? ` · ${list.filter(g => habitLeft(g, w) <= 0).length} of ${list.length} complete` : ""}</span></div>
+    <div class="weeknav">
+      <div class="wk" aria-label="Week">
+        <button class="iconbtn" data-act="week" data-d="-1" aria-label="Previous week" ${wi <= 0 ? "disabled" : ""}>${ICON.left}</button>
+        <span class="${w === cur ? "now" : ""}">${esc(weekLabel(w))}</span>
+        <button class="iconbtn" data-act="week" data-d="1" aria-label="Next week" ${w >= last ? "disabled" : ""}>${ICON.right}</button>
+      </div>
+      ${w !== cur && ws.includes(cur) ? `<button class="btn small" data-act="week" data-d="0">This week</button>` : ""}
+    </div>
+    ${list.length ? `<div class="grid" data-tf="habit">${list.map(g => habitCardHTML(g, w, list.length > 1)).join("")}</div>`
+      : `<div class="empty"><p>${all.length ? "No habits had started by this week." : `No habits for ${S.year} yet. Extra carries over to the next week, and so does anything you miss.`}</p><button class="btn" data-act="new">${ICON.plus} Add a habit</button></div>`}
+  </section>
+  ${later.length ? `
+  <section class="block">
+    <div class="sec-head sm"><h2>Starting later</h2></div>
+    <div class="tlist">${later.map(g => `<div class="titem"><button class="tbody" data-act="gedit" data-id="${g.id}" title="Edit">
+      <span class="ttext"><span class="ttitle">${esc(g.title)}</span></span><span class="tdue">Week of ${esc(weekLabel(weekStartOf(g.start_date)))}</span></button></div>`).join("")}</div>
+  </section>` : ""}`;
+}
+
+function habitCardHTML(g, w, draggable){
+  const p = progress(g, w), base = habitTarget(g, w), need = habitNeed(g, w), left = habitLeft(g, w), carry = tidy(need - base);
+  const pc = pct(g, w), st = statusOf(g, w), f = elapsedFrac(g, w), unit = g.unit ? " " + esc(g.unit) : "";
+  const pace = f !== null && f < 1 && left > 0 ? `<div class="pace" style="left:calc(${(f*100).toFixed(1)}% - 1px)" title="Where you'd be at an even pace"></div>` : "";
+  const sum = carry > 0 ? `${fmtNum(base)} a week + ${fmtNum(carry)} missed = <b>${fmtNum(need)}</b>`
+    : carry < 0 ? `${fmtNum(base)} a week − ${fmtNum(-carry)} extra = <b>${fmtNum(need)}</b>` : `${fmtNum(base)} a week`;
+  const tags = (g.category ? `<span class="tag">${esc(g.category)}</span>` : "") + (g.archived ? '<span class="tag">Archived</span>' : "");
+  return `<article class="card ${g.archived ? "archived" : ""}" data-id="${g.id}">
+    <div class="card-top"><div class="grow">
+      <h3 class="card-title">${esc(g.title)}</h3>
+      ${g.description ? `<p class="card-desc">${esc(g.description)}</p>` : ""}
+      ${tags ? `<div class="tags">${tags}</div>` : ""}
+    </div>${draggable ? `<button class="grip" data-id="${g.id}" aria-label="Reorder ${esc(g.title)} (drag, or use arrow keys)" title="Drag to reorder">${ICON.grip}</button>` : ""}</div>
+    <div class="nums"><strong class="left">${fmtNum(left)}</strong><span>${unit} ${f === 1 ? "left at week's end" : "to go"}</span>
+      <span class="status ${st.cls}">${esc(st.text)}</span></div>
+    <div class="bar" role="progressbar" aria-valuenow="${Math.round(pc)}" aria-valuemin="0" aria-valuemax="100"><div class="fill" style="width:${pc}%"></div>${pace}</div>
+    <div class="nums sum"><span>${sum}</span><span class="status">${fmtNum(p)} done</span></div>
+    <div class="card-actions">
+      <button class="btn small primary" data-act="log" data-id="${g.id}" data-m="${w}">${ICON.plus} Log progress</button>
+      <button class="btn small inc" data-act="inc" data-id="${g.id}" data-m="${w}" title="Add 1${unit} now" aria-label="Add 1${unit}">+1</button>
+      <span class="grow"></span>
+      <button class="iconbtn" data-act="gmenu" data-id="${g.id}" data-m="${w}" aria-label="Habit options">${ICON.dots}</button>
+    </div>
+  </article>`;
 }
 
 /* ---------------------------------------------------------------------
@@ -861,6 +968,7 @@ document.addEventListener("submit", ev => {
    re-sort into Today / This week / … and pick up changes made on other devices. */
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState !== "visible" || !S.store || dlg.open) return;
+  rollDay();
   if (S.todoDraftDate && S.todoDraftDate < ymd(new Date())) S.todoDraftDate = null;  // a new day: default back to today
   if (S.tab === "todo") await loadTodos();
   render();
@@ -934,11 +1042,13 @@ document.addEventListener("click", async ev => {
     case "week": {
       const d = Number(b.dataset.d);
       if (d === 0) S.week = weekStartOf(new Date());
-      else { const ws = weeksOfYear(S.year), i = ws.indexOf(S.week) + d; if (i >= 0 && i < ws.length) S.week = ws[i]; }
+      else { const ws = weeksOfYear(S.year), i = ws.indexOf(S.tab === "habits" ? habitWeek() : S.week) + d; if (i >= 0 && i < ws.length) S.week = ws[i]; }
       render(); break;
     }
     case "menu": pop.classList.toggle("hidden"); break;
-    case "new": openGoalEditor(null, b.dataset.tf); break;
+    case "new": S.tab === "habits" ? openHabitEditor(null) : openGoalEditor(null, b.dataset.tf); break;
+    case "gedit": openGoalEditor(g); break;
+    case "hsample": await addSampleHabits(); break;
     case "log": openLog(g, m); break;
     case "toggle": await toggleDone(g, m); break;
     case "inc": await increment(g, m); break;
@@ -948,13 +1058,13 @@ document.addEventListener("click", async ev => {
     case "copyyear": openCopyYear(); break;
     case "sample": await addSampleGoals(); break;
     case "cleardemo":
-      if (confirm("Delete all demo goals and progress in this browser?")){ localStorage.removeItem(DEMO_KEY); S.store = new DemoStore(); S.todosLoaded = false; await load(); } break;
+      if (confirm("Delete all demo goals, habits, to-dos and progress in this browser?")){ localStorage.removeItem(DEMO_KEY); S.store = new DemoStore(); S.todosLoaded = false; await load(); } break;
     case "leavedemo": location.href = location.pathname; break;
     case "signout": await S.store.signOut(); location.reload(); break;
     // to-do list
     case "tab":
-      S.tab = b.dataset.tab === "todo" ? "todo" : "goals"; savePrefs();
-      history.replaceState(null, "", S.tab === "todo" ? "#todo" : location.pathname + location.search);
+      S.tab = tabName(b.dataset.tab) || "goals"; savePrefs();
+      history.replaceState(null, "", S.tab !== "goals" ? "#" + S.tab : location.pathname + location.search);
       render(); window.scrollTo(0, 0); break;
     case "ttoggle": await toggleTodo(S.todos.find(t => t.id === b.dataset.tid)); break;
     case "tedit": { const t = S.todos.find(x => x.id === b.dataset.tid); if (t) openTodoEditor(t); break; }
@@ -1075,7 +1185,7 @@ async function toggleDone(g, month){
   const pm = entryMonth(g, month);
   try {
     if (progress(g, month) > 0){
-      if (isWeekly(g)) for (const e of periodEntries(g, month)) await S.store.deleteEntry(e.id);
+      if (byWeek(g)) for (const e of periodEntries(g, month)) await S.store.deleteEntry(e.id);
       else await S.store.deletePeriodEntries(g.id, g.year, pm);
     }
     else await S.store.addEntry({goal_id:g.id, period_year:g.year, period_month:pm, entry_date:defaultEntryDate(g, month), amount:1, note:null});
@@ -1096,28 +1206,77 @@ function openDialog(html, onReady){
 dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
 
 function openGoalMenu(g, month){
-  const n = periodEntries(g, month).length;
+  const n = periodEntries(g, month).length, noun = isHabit(g) ? "habit" : "goal", Noun = isHabit(g) ? "Habit" : "Goal";
   openDialog(`<div class="dlg">
     <h3>${esc(g.title)}</h3>
-    <div class="note">${esc(scheduleLabel(g))} · ${g.measure === "checkbox" ? "Done / not done" : `Target ${fmtNum(g.target)}${g.unit ? " " + esc(g.unit) : ""}`}${isYearly(g) ? "" : isWeekly(g) ? " per week" : " per month"}</div>
+    <div class="note">${esc(scheduleLabel(g))}${isHabit(g) ? ` · counting since the week of ${esc(weekLabel(weekStartOf(g.start_date)))}` : ` · ${g.measure === "checkbox" ? "Done / not done" : `Target ${fmtNum(g.target)}${g.unit ? " " + esc(g.unit) : ""}`}${isYearly(g) ? "" : isWeekly(g) ? " per week" : " per month"}`}</div>
     <div class="stack" style="display:flex;flex-direction:column;gap:8px">
-      <button class="btn" id="m-edit">Edit goal</button>
+      <button class="btn" id="m-edit">Edit ${noun}</button>
       <button class="btn" id="m-hist">Progress history for ${esc(periodLabel(g, month))} (${n})</button>
       <button class="btn" id="m-arch">${g.archived ? "Restore from archive" : "Archive (hide but keep history)"}</button>
-      <button class="btn danger" id="m-del">Delete goal and all its progress</button>
+      <button class="btn danger" id="m-del">Delete ${noun} and all its progress</button>
     </div>
     <div class="foot"><button class="btn" data-close>Close</button></div></div>`, d => {
     $("#m-edit", d).onclick = () => openGoalEditor(g);
     $("#m-hist", d).onclick = () => openHistory(g, month);
-    $("#m-arch", d).onclick = async () => { try { await S.store.saveGoal({...g, archived:!g.archived}); dlg.close(); toast(g.archived ? "Goal restored" : "Goal archived"); await load(); } catch(err){ toast(err.message, 5000); } };
+    $("#m-arch", d).onclick = async () => { try { await S.store.saveGoal({...g, archived:!g.archived}); dlg.close(); toast(`${Noun} ${g.archived ? "restored" : "archived"}`); await load(); } catch(err){ toast(err.message, 5000); } };
     $("#m-del", d).onclick = async () => {
       if (!confirm(`Delete "${g.title}" and all of its progress? This can't be undone.`)) return;
-      try { await S.store.deleteGoal(g.id); dlg.close(); toast("Goal deleted"); await load(); } catch(err){ toast(err.message, 5000); }
+      try { await S.store.deleteGoal(g.id); dlg.close(); toast(`${Noun} deleted`); await load(); } catch(err){ toast(err.message, 5000); }
     };
   });
 }
 
+function openHabitEditor(g){
+  const isNew = !g, y = g ? g.year : S.year, ws = weeksOfYear(y), lastDay = addDays(ws[ws.length-1], 6);
+  const v = g || {title:"", description:"", category:"", target:"", unit:"", start_date:defaultWeek(y)};
+  const cats = [...new Set(S.goals.map(x => x.category).filter(Boolean))];
+  const opt = '<span class="note" style="font-weight:400">(optional)</span>';
+  openDialog(`<form class="dlg" id="hform" novalidate>
+    <h3>${isNew ? "New habit" : "Edit habit"} <span class="note" style="font-family:var(--font);font-weight:400">· ${y}</span></h3>
+    <label class="f">Habit<input type="text" name="title" maxlength="200" required value="${esc(v.title)}" placeholder="e.g. Go to the gym"></label>
+    <div class="row">
+      <label class="f">Target each week<input type="number" name="target" min="0" step="any" inputmode="decimal" value="${esc(v.target ?? "")}" placeholder="5"></label>
+      <label class="f">Unit ${opt}<input type="text" name="unit" maxlength="30" value="${esc(v.unit || "")}" placeholder="workouts"></label>
+    </div>
+    ${isNew ? "" : '<div class="note">A new weekly number applies from this week on. Earlier weeks keep the old one.</div>'}
+    <label class="f">Count from the week of<input type="date" name="start" required min="${ws[0]}" max="${lastDay}" value="${esc(v.start_date)}"></label>
+    <div class="note">${isNew ? "That whole week counts, and earlier weeks don't." : "To clear the balance, set this to today. Progress from earlier weeks stays saved but stops counting."}</div>
+    <label class="f">Category ${opt}<input type="text" name="category" list="hcatlist" maxlength="60" value="${esc(v.category || "")}" placeholder="e.g. Health, Learning, Money">
+      <datalist id="hcatlist">${cats.map(c => `<option value="${esc(c)}">`).join("")}</datalist></label>
+    <label class="f">Notes ${opt}<textarea name="description" rows="2" maxlength="1000">${esc(v.description || "")}</textarea></label>
+    <div class="msg hidden" id="herr"></div>
+    <div class="foot"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">${isNew ? "Add habit" : "Save changes"}</button></div>
+  </form>`, d => {
+    setTimeout(() => $("[name=title]", d).focus(), 30);
+    $("#hform").addEventListener("submit", async e => {
+      e.preventDefault();
+      const f = new FormData(e.target), err = $("#herr", d), str = k => String(f.get(k) || "").trim();
+      const title = str("title"), target = Number(f.get("target")), start = str("start") && weekStartOf(str("start"));
+      const problem = !title ? "Give the habit a name." : !(target > 0) ? "Enter a weekly number greater than zero."
+        : !start || weekYear(start) !== y ? `Pick a start date from ${ws[0]} to ${lastDay}. Those are the weeks that count toward ${y}.` : null;
+      if (problem){ err.textContent = problem; err.classList.remove("hidden"); return; }
+      let hist = g ? (g.target_history || []) : [];
+      if (!hist.length || target !== Number(g.target)){
+        const now = habitLastWeek(y), from = !hist.length || now < start ? start : now;
+        hist = [...hist.filter(h => h.from < from), {from, target}];
+      }
+      try {
+        await S.store.saveGoal({...(g || {}), year:y, timeframe:"habit", measure:"numeric", title, target, unit:str("unit"), category:str("category"),
+          description:str("description"), start_date:start, target_history:hist, archived: g ? g.archived : false, sort_order: g ? g.sort_order : nextSortOrder()});
+        dlg.close(); toast(isNew ? "Habit added" : "Habit updated"); await load();
+      } catch(ex){
+        err.textContent = /goals_timeframe|start_date|target_history/.test(ex.message)
+          ? "Your database needs a one-time update before it can save habits. See \"Adding habits\" in SETUP.md."
+          : "Couldn't save: " + ex.message;
+        err.classList.remove("hidden");
+      }
+    });
+  });
+}
+
 function openGoalEditor(g, presetTf){
+  if (g && isHabit(g)) return openHabitEditor(g);
   const isNew = !g;
   const v = g ? {...g} : {
     year:S.year, title:"", description:"", category:"", timeframe: presetTf || "yearly",
@@ -1222,13 +1381,13 @@ function openLog(g, month){
   const p = progress(g, month);
   openDialog(`<form class="dlg" id="lform">
     <h3>Log progress</h3>
-    <div class="note">${esc(g.title)} · ${esc(periodLabel(g, month))} · ${fmtNum(p)} of ${fmtNum(g.target)}${g.unit ? " " + esc(g.unit) : ""} so far</div>
+    <div class="note">${esc(g.title)} · ${esc(periodLabel(g, month))} · ${fmtNum(p)} of ${fmtNum(isHabit(g) ? habitNeed(g, month) : g.target)}${g.unit ? " " + esc(g.unit) : ""} so far</div>
     <div class="row">
       <label class="f">Amount${g.unit ? ` (${esc(g.unit)})` : ""}<input type="number" name="amount" step="any" inputmode="decimal" required value="1"></label>
-      <label class="f">Date<input type="date" name="date" required value="${defaultEntryDate(g, month)}"${isWeekly(g) ? ` min="${month}" max="${addDays(month, 6)}"` : ""}></label>
+      <label class="f">Date<input type="date" name="date" required value="${defaultEntryDate(g, month)}"${byWeek(g) ? ` min="${month}" max="${addDays(month, 6)}"` : ""}></label>
     </div>
     <label class="f">Note <span class="note" style="font-weight:400">(optional)</span><input type="text" name="note" maxlength="300" placeholder="e.g. Finished 'Middlemarch'"></label>
-    <div class="note">Use a negative amount to correct an earlier entry, or remove entries from the goal's history.</div>
+    <div class="note">Use a negative amount to correct an earlier entry, or remove entries from the history.</div>
     <div class="msg hidden" id="lerr"></div>
     <div class="foot"><button type="button" class="btn left" id="l-hist">History</button><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save</button></div>
   </form>`, d => {
@@ -1270,19 +1429,37 @@ function openCopyYear(){
   const src = S.goals.filter(g => !g.archived);
   const next = S.year + 1;
   openDialog(`<div class="dlg">
-    <h3>Copy goals to ${next}</h3>
-    <p class="note" style="margin:0">Creates fresh copies of your ${src.length} active ${S.year} goal${src.length===1?"":"s"} in ${next}, with no progress. Pick which ones:</p>
-    ${src.length ? `<div class="hist">${src.map(g => `<label class="it" style="cursor:pointer"><input type="checkbox" checked value="${g.id}"> <span class="n" style="color:var(--ink)">${esc(g.title)}</span><span class="d" style="width:auto">${esc(scheduleLabel(g))}</span></label>`).join("")}</div>` : '<div class="empty" style="padding:16px">No active goals to copy.</div>'}
+    <h3>Copy to ${next}</h3>
+    <p class="note" style="margin:0">Creates fresh copies of your ${src.length} active ${S.year} goal${src.length===1?"":"s"}${src.some(isHabit) ? " and habits" : ""} in ${next}, with no progress${src.some(isHabit) ? " and no carried-over balance" : ""}. Pick which ones:</p>
+    ${src.length ? `<div class="hist">${src.map(g => `<label class="it" style="cursor:pointer"><input type="checkbox" checked value="${g.id}"> <span class="n" style="color:var(--ink)">${esc(g.title)}</span><span class="d" style="width:auto">${esc(scheduleLabel(g))}</span></label>`).join("")}</div>` : '<div class="empty" style="padding:16px">Nothing active to copy.</div>'}
     <div class="foot"><button class="btn" data-close>Cancel</button>${src.length ? '<button class="btn primary" id="c-go">Copy</button>' : ""}</div></div>`, d => {
     const go = $("#c-go", d); if (!go) return;
     go.onclick = async () => {
       const ids = [...d.querySelectorAll("input:checked")].map(i => i.value);
       try {
-        for (const id of ids){ const g = S.goals.find(x => x.id === id); const {id:_, created_at, updated_at, user_id, ...rest} = g; await S.store.saveGoal({...rest, year:next}); }
-        dlg.close(); toast(`Copied ${ids.length} goal${ids.length===1?"":"s"} to ${next}`); S.year = next; S.month = next === today.getFullYear() ? today.getMonth()+1 : 1; await load();
+        for (const id of ids){ const g = S.goals.find(x => x.id === id); const {id:_, created_at, updated_at, user_id, ...rest} = g; 
+          if (isHabit(g)){ rest.start_date = weeksOfYear(next)[0]; rest.target_history = [{from:rest.start_date, target:Number(g.target)}]; }
+          await S.store.saveGoal({...rest, year:next}); }
+        dlg.close(); toast(`Copied ${ids.length} to ${next}`); S.year = next; S.week = defaultWeek(next); S.month = next === today.getFullYear() ? today.getMonth()+1 : 1; await load();
       } catch(ex){ toast("Couldn't copy: " + ex.message, 5000); }
     };
   });
+}
+
+async function addSampleHabits(){
+  const y = S.year, last = habitLastWeek(y), wks = weeksOfYear(y).filter(w => w <= last).slice(-4), start = wks[0], base = nextSortOrder();
+  const samples = [
+    {title:"Go to the gym", category:"Health", target:5, unit:"workouts", done:[3, 9, 6]},
+    {title:"Practice guitar", category:"Fun", target:3, unit:"sessions", done:[4, 4, 7]},
+    {title:"Cook at home", category:"Money", target:4, unit:"dinners", done:[4, 3, 2]},
+  ];
+  try {
+    for (const [i, {done, ...h}] of samples.entries()){
+      const g = await S.store.saveGoal({...h, year:y, timeframe:"habit", measure:"numeric", start_date:start, target_history:[{from:start, target:h.target}], sort_order:base+i});
+      for (const [k, w] of wks.slice(0, -1).entries()) await S.store.addEntry({goal_id:g.id, period_year:y, period_month:null, entry_date:addDays(w, 2), amount:done[k], note:null});
+    }
+    toast("Sample habits added"); await load();
+  } catch(ex){ toast(ex.message, 5000); }
 }
 
 async function addSampleGoals(){
@@ -1325,17 +1502,19 @@ async function addSampleGoals(){
 function summaryRows(goals, entries){
   const keep = S.entries; S.entries = entries;
   const rows = [];
-  const TF = {weekly:0, monthly:1, yearly:2};
+  const TF = {weekly:0, monthly:1, yearly:2, habit:3};
   for (const g of goals.slice().sort((a,b) => a.year - b.year || (TF[a.timeframe] ?? 9) - (TF[b.timeframe] ?? 9) || (a.sort_order||0)-(b.sort_order||0))){
     const months = isYearly(g) ? [null] : isWeekly(g) ? weeksOfYear(g.year).filter(w => appliesToWeek(g, w))
+      : isHabit(g) ? weeksOfYear(g.year).filter(w => w <= habitLastWeek(g.year) && appliesToHabitWeek(g, w))
       : g.recurrence === "once" ? [g.month] : Array.from({length:g.end_month-g.start_month+1}, (_,i) => g.start_month+i);
     for (const m of months){
-      const p = progress(g, m), wk = isWeekly(g), mo = wk ? dateOf(weekMid(m)).getMonth()+1 : m;
+      const p = progress(g, m), hb = isHabit(g), wk = byWeek(g), mo = wk ? dateOf(weekMid(m)).getMonth()+1 : m;
       rows.push({
-        "Year": g.year, "Goal": g.title, "Category": g.category || "", "Timeframe": isYearly(g) ? "Yearly" : wk ? "Weekly" : "Monthly",
+        "Year": g.year, "Goal": g.title, "Category": g.category || "", "Timeframe": isYearly(g) ? "Yearly" : hb ? "Habit" : wk ? "Weekly" : "Monthly",
         "Schedule": scheduleLabel(g), "Month": mo ? MONTHS[mo-1] : "", "Month #": mo || "", "Week of": wk ? m : "",
         "Measure": g.measure === "checkbox" ? "Done / not done" : "Number",
-        "Target": g.measure === "checkbox" ? "" : Number(g.target), "Unit": g.unit || "",
+        "Target": g.measure === "checkbox" ? "" : hb ? habitTarget(g, m) : Number(g.target), "Unit": g.unit || "",
+        "Carried over": hb ? tidy(habitNeed(g, m) - habitTarget(g, m)) : "", "Needed": hb ? habitNeed(g, m) : "", "Left at end": hb ? habitLeft(g, m) : "",
         "Progress": g.measure === "checkbox" ? (p > 0 ? "Done" : "Not done") : p,
         "% Complete": Math.round(pct(g, m) * 10) / 10, "Status": statusOf(g, m).text,
         "Entries": periodEntries(g, m).length, "Archived": g.archived ? "Yes" : "No",
@@ -1350,13 +1529,13 @@ function entryRows(goals, entries){
   return entries.slice().sort((a,b) => (a.entry_date||"").localeCompare(b.entry_date||"") || (a.created_at||"").localeCompare(b.created_at||"")).map(e => {
     const g = byId[e.goal_id] || {};
     return { "Date": e.entry_date, "Logged at": e.created_at ? fmtStamp(e.created_at) : "", "Goal": g.title || "(deleted goal)", "Category": g.category || "",
-      "Period": e.period_month ? `${MONTHS[e.period_month-1]} ${e.period_year}` : isWeekly(g) ? `Week of ${weekStartOf(e.entry_date)}` : String(e.period_year),
+      "Period": e.period_month ? `${MONTHS[e.period_month-1]} ${e.period_year}` : byWeek(g) ? `Week of ${weekStartOf(e.entry_date)}` : String(e.period_year),
       "Amount": g.measure === "checkbox" ? "Done" : Number(e.amount), "Unit": g.unit || "", "Note": e.note || "" };
   });
 }
 function goalRows(goals){
   return goals.map(g => ({ "Goal ID": g.id, "Year": g.year, "Goal": g.title, "Notes": g.description || "", "Category": g.category || "",
-    "Timeframe": g.timeframe, "Recurrence": g.recurrence || "", "Month": g.month || "", "Start month": g.start_month || "", "End month": g.end_month || "",
+    "Timeframe": g.timeframe, "Recurrence": g.recurrence || "", "Month": g.month || "", "Start month": g.start_month || "", "End month": g.end_month || "", "Start date": g.start_date || "",
     "Measure": g.measure, "Target": g.target ?? "", "Unit": g.unit || "", "Archived": g.archived ? "Yes" : "No",
     "Created": (g.created_at||"").slice(0,10), "Updated": (g.updated_at||"").slice(0,10) }));
 }
