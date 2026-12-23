@@ -8,7 +8,7 @@ A personal goal, habit and to-do tracker that works on phone, tablet and compute
 ## Features
 
 ### Goals
-- **Weekly goals** that start over each week.
+- **Weekly goals** that start over each week. Week 1 always starts on Jan 1.
 - **Year goals** that last all year, and **monthly goals** that either repeat each month (optionally only for some months, e.g. Mar–Oct) or belong to one month.
 - Each goal is either **a number to reach** (books, miles, workouts…) or **done / not done**.
 - Progress bars with a pace marker showing where you'd be at an even pace.
