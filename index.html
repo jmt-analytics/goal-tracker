@@ -221,6 +221,7 @@ body.is-dragging,body.is-dragging *{cursor:grabbing!important;user-select:none;-
 
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 const MON = MONTHS.map(m => m.slice(0,3));
+const FIRST_YEAR = 2027;   // the earliest year the app shows
 const WEEKS = 52;   // full weeks in a year, counted from Jan 1
 const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 /** Week start day, 0 = Sunday … 6 = Saturday. Older saved settings used "sun"/"mon". */
@@ -382,7 +383,7 @@ const prefs = store_get(PREF_KEY) || {};
 function tabName(t){ return ["goals","habits","todo"].includes(t) ? t : null; }
 const S = {
   store: null, user: null,
-  year: today.getFullYear(), month: today.getMonth()+1,
+  year: Math.max(today.getFullYear(), FIRST_YEAR), month: today.getFullYear() < FIRST_YEAR ? 1 : today.getMonth()+1,
   goals: [], entries: [], showArchived: !!prefs.showArchived, years: [],
   tab: tabName(location.hash.slice(1)) || tabName(prefs.tab) || "goals",
   todos: [], todosLoaded: false, todoError: null,
@@ -604,10 +605,10 @@ function render(){
   if (ms && on) ms.scrollLeft = on.offsetLeft - ms.offsetLeft - ms.clientWidth/2 + on.offsetWidth/2;
 }
 
-/** Years offered in the menu: every year with goals, plus last year, this year, next year and the years either side of the one shown */
+/** Years offered in the menu, from FIRST_YEAR on: every year with goals, plus last year, this year, next year and the years either side of the one shown */
 function yearChoices(){
   const t = today.getFullYear();
-  return [...new Set([...S.years, t-1, t, t+1, S.year-1, S.year, S.year+1])].sort((a,b) => a - b);
+  return [...new Set([...S.years, t-1, t, t+1, S.year-1, S.year, S.year+1])].filter(y => y >= FIRST_YEAR).sort((a,b) => a - b);
 }
 
 function headerHTML(){
@@ -645,7 +646,7 @@ function headerHTML(){
 `;
   return `
   <header class="top">
-    <div class="brand"><span>Goal Tracker${isTodo ? "" : ` <span class="yr">${S.year}</span>`}</span> ${S.store.kind === "demo" ? '<span class="badge" title="Data is saved only in this browser">Demo</span>' : ""}</div>
+    <div class="brand"><span>Goal Tracker${isTodo ? "" : ` <span class="yr">| ${S.year}</span>`}</span> ${S.store.kind === "demo" ? '<span class="badge" title="Data is saved only in this browser">Demo</span>' : ""}</div>
     ${isTodo ? "" : `<button class="btn primary" data-act="new" aria-label="New ${isHabits ? "habit" : "goal"}">${ICON.plus}<span class="hide-sm">New ${isHabits ? "habit" : "goal"}</span></button>`}
     <div class="menu">
       <button class="iconbtn" data-act="menu" aria-label="More options" aria-haspopup="true">${ICON.dots}</button>
@@ -1550,7 +1551,8 @@ async function doExport(fmt){
     if (fmt === "csv-entries"){ const r = entryRows(S.goals, S.entries); if (!r.length) return toast("No progress logged in " + S.year);
       return download(`goals-${S.year}-progress-log-${stamp}.csv`, toCSV(r), "text/csv;charset=utf-8"); }
     const all = fmt === "xlsx-all";
-    const {goals, entries} = all ? await S.store.listAll() : {goals:S.goals, entries:S.entries};
+    const {goals, entries} = all ? await S.store.listAll().then(r => ({goals:r.goals.filter(g => g.year >= FIRST_YEAR), entries:r.entries.filter(e => e.period_year >= FIRST_YEAR)}))
+      : {goals:S.goals, entries:S.entries};
     if (!goals.length) return toast("Nothing to export yet");
     const blob = makeXLSX([
       {name:"Summary", rows:summaryRows(goals, entries)},
