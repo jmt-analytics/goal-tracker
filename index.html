@@ -39,8 +39,7 @@ button{cursor:pointer}
 header.top{display:flex;align-items:center;gap:12px;padding:18px 0 10px;flex-wrap:wrap}
 .brand{font-family:var(--display);font-weight:650;font-size:22px;letter-spacing:-.01em;margin-right:auto;display:flex;align-items:center;gap:10px}
 .badge{font:600 11px/1 var(--font);text-transform:uppercase;letter-spacing:.06em;padding:5px 8px;border-radius:99px;background:var(--warn-soft);color:var(--warn)}
-.yearnav{display:flex;align-items:center;gap:2px;background:var(--surface);border:1px solid var(--line);border-radius:99px;padding:3px}
-.yearnav span{font-family:var(--display);font-weight:650;font-size:18px;min-width:56px;text-align:center}
+.brand .yr{color:var(--ink-3);font-variant-numeric:tabular-nums}
 .iconbtn{border:0;background:transparent;width:34px;height:34px;border-radius:99px;display:grid;place-items:center;color:var(--ink-2)}
 .iconbtn:hover{background:var(--surface-2);color:var(--ink)}
 .btn{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px 14px;font-weight:500;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
@@ -58,6 +57,7 @@ header.top{display:flex;align-items:center;gap:12px;padding:18px 0 10px;flex-wra
 .menu-pop .daypick{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;padding:4px 8px 6px}
 .menu-pop .daypick button{padding:7px 0;text-align:center;font-size:12.5px;font-weight:500;border:1px solid var(--line);border-radius:8px;color:var(--ink-2)}
 .menu-pop .daypick button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.menu-pop .yearpick{grid-template-columns:repeat(4,1fr)}
 
 /* sections */
 section.block{margin-top:22px}
@@ -604,6 +604,12 @@ function render(){
   if (ms && on) ms.scrollLeft = on.offsetLeft - ms.offsetLeft - ms.clientWidth/2 + on.offsetWidth/2;
 }
 
+/** Years offered in the menu: every year with goals, plus last year, this year, next year and the years either side of the one shown */
+function yearChoices(){
+  const t = today.getFullYear();
+  return [...new Set([...S.years, t-1, t, t+1, S.year-1, S.year, S.year+1])].sort((a,b) => a - b);
+}
+
 function headerHTML(){
   const isTodo = S.tab === "todo", isHabits = S.tab === "habits";
   const b = todoBounds();
@@ -624,6 +630,9 @@ function headerHTML(){
         <button data-act="tshowdone">${S.showDone ? "Hide" : "Show"} completed to-dos</button>
         ${doneCount ? `<button data-act="tclear">Clear ${doneCount} completed…</button>` : ""}`
     : `
+        <div class="label">Year</div>
+        <div class="daypick yearpick" role="group" aria-label="Year">${yearChoices().map(y => `<button data-act="year" data-y="${y}" class="${S.year===y?"on":""}" aria-pressed="${S.year===y}">${y}</button>`).join("")}</div>
+        <hr>
         <div class="label">Download ${S.year}</div>
         <button data-act="export" data-fmt="xlsx">Excel workbook (.xlsx)</button>
         <button data-act="export" data-fmt="csv-summary">Summary (.csv)</button>
@@ -636,13 +645,8 @@ function headerHTML(){
 `;
   return `
   <header class="top">
-    <div class="brand">Goal Tracker ${S.store.kind === "demo" ? '<span class="badge" title="Data is saved only in this browser">Demo</span>' : ""}</div>
-    ${isTodo ? "" : `<div class="yearnav" aria-label="Year">
-      <button class="iconbtn" data-act="year" data-d="-1" aria-label="Previous year">${ICON.left}</button>
-      <span>${S.year}</span>
-      <button class="iconbtn" data-act="year" data-d="1" aria-label="Next year">${ICON.right}</button>
-    </div>
-    <button class="btn primary" data-act="new" aria-label="New ${isHabits ? "habit" : "goal"}">${ICON.plus}<span class="hide-sm">New ${isHabits ? "habit" : "goal"}</span></button>`}
+    <div class="brand"><span>Goal Tracker${isTodo ? "" : ` <span class="yr">${S.year}</span>`}</span> ${S.store.kind === "demo" ? '<span class="badge" title="Data is saved only in this browser">Demo</span>' : ""}</div>
+    ${isTodo ? "" : `<button class="btn primary" data-act="new" aria-label="New ${isHabits ? "habit" : "goal"}">${ICON.plus}<span class="hide-sm">New ${isHabits ? "habit" : "goal"}</span></button>`}
     <div class="menu">
       <button class="iconbtn" data-act="menu" aria-label="More options" aria-haspopup="true">${ICON.dots}</button>
       <div class="menu-pop hidden" id="mainmenu">${menuItems}
@@ -755,11 +759,10 @@ function habitCardHTML(g, w, draggable){
 
 /* ---------------------------------------------------------------------
    To-do list
-   Open items are grouped by deadline:
-     Today      – due today, plus anything overdue
-     This week  – due after today, up to the end of this week
-     This month – due after this week, up to the end of this month
-     Other      – due later, or no deadline
+   Open items are in two sections, each sorted by deadline (earliest first,
+   no deadline last):
+     Overdue – the deadline has passed
+     To-do   – everything else
    --------------------------------------------------------------------- */
 const parseYMD = s => { const [y,m,d] = String(s).split("-").map(Number); return new Date(y, m-1, d); };
 function todoBounds(){
@@ -768,14 +771,8 @@ function todoBounds(){
   return { today: ymd(now), tomorrow: ymd(new Date(y, m, d+1)),
            weekEnd: ymd(new Date(y, m, d + toWeekEnd)), monthEnd: ymd(new Date(y, m+1, 0)), year: y };
 }
-function bucketOf(t, b){
-  if (!t.due_date) return "other";
-  if (t.due_date <= b.today) return "today";
-  if (t.due_date <= b.weekEnd) return "week";
-  if (t.due_date <= b.monthEnd) return "month";
-  return "other";
-}
-const BUCKET_LABEL = {today:"Today", week:"This week", month:"This month", other:"Other"};
+const bucketOf = (t, b) => t.due_date && t.due_date < b.today ? "overdue" : "todo";
+const BUCKET_LABEL = {overdue:"Overdue", todo:"To-do"};
 const sortTodos = list => list.slice().sort((a,b) =>
   (a.due_date ? 0 : 1) - (b.due_date ? 0 : 1) || String(a.due_date||"").localeCompare(String(b.due_date||"")) || String(a.created_at||"").localeCompare(String(b.created_at||"")));
 function fmtDay(s, b, opts){
@@ -784,10 +781,10 @@ function fmtDay(s, b, opts){
 }
 function dueLabel(t, b){
   if (!t.due_date) return {text:"No deadline", cls:""};
-  if (t.due_date < b.today) return {text:`Overdue · ${fmtDay(t.due_date, b, {month:"short", day:"numeric"})}`, cls:"over"};
+  if (t.due_date < b.today) return {text:fmtDay(t.due_date, b, {weekday:"short", month:"short", day:"numeric"}), cls:"over"};
   if (t.due_date === b.today) return {text:"Today", cls:"today"};
   if (t.due_date === b.tomorrow) return {text:"Tomorrow", cls:""};
-  if (t.due_date <= b.weekEnd) return {text:fmtDay(t.due_date, b, {weekday:"long"}), cls:""};
+  if (t.due_date <= b.weekEnd) return {text:parseYMD(t.due_date).toLocaleDateString(undefined, {weekday:"long"}), cls:""};
   return {text:fmtDay(t.due_date, b, {weekday:"short", month:"short", day:"numeric"}), cls:""};
 }
 
@@ -822,21 +819,9 @@ function todoHTML(){
   if (S.todoDraftDate === null) S.todoDraftDate = b.today;
   const open = sortTodos(S.todos.filter(t => !t.done));
   const done = S.todos.filter(t => t.done).sort((x,y) => String(y.done_at||"").localeCompare(String(x.done_at||"")));
-  const groups = {today:[], week:[], month:[], other:[]};
+  const groups = {overdue:[], todo:[]};
   for (const t of open) groups[bucketOf(t, b)].push(t);
-  const overdueN = groups.today.filter(t => t.due_date < b.today).length;
-  const meta = {
-    today: fmtDay(b.today, b, {weekday:"long", month:"short", day:"numeric"}) + (overdueN ? ` · ${overdueN} overdue` : ""),
-    week: b.weekEnd > b.today ? `through ${fmtDay(b.weekEnd, b, {weekday:"short", month:"short", day:"numeric"})}` : "",
-    month: b.monthEnd > b.weekEnd ? `through ${fmtDay(b.monthEnd, b, {month:"short", day:"numeric"})}` : "",
-    other: "Later, or no deadline",
-  };
-  const emptyText = {
-    today: "Nothing due today.",
-    week: b.weekEnd > b.today ? "Nothing else due this week." : "Today is the last day of the week.",
-    month: b.monthEnd > b.weekEnd ? "Nothing else due this month." : "This week runs to the end of the month.",
-    other: "Nothing further out.",
-  };
+  const emptyText = {overdue:"Nothing overdue.", todo: groups.overdue.length ? "Nothing else to do." : "Nothing to do."};
   const shownDone = done.slice(0, 100);
 
   return `
@@ -849,9 +834,9 @@ function todoHTML(){
     <div class="chips" id="tadd-chips">${todoChips(b, S.todoDraftDate)}</div>
   </form>
 
-  ${["today","week","month","other"].map(k => `
+  ${["overdue","todo"].map(k => `
   <section class="block">
-    <div class="sec-head sm"><h2>${BUCKET_LABEL[k]}</h2><span class="meta">${groups[k].length ? `${groups[k].length} · ` : ""}${esc(meta[k])}</span></div>
+    <div class="sec-head sm"><h2>${BUCKET_LABEL[k]}</h2><span class="meta">${groups[k].length || ""}</span></div>
     ${groups[k].length ? `<div class="tlist">${groups[k].map(t => todoItemHTML(t, b)).join("")}</div>` : `<div class="tempty">${esc(emptyText[k])}</div>`}
   </section>`).join("")}
 
@@ -879,7 +864,7 @@ async function addTodo(){
     S.todos.push(t); S.todoDraft = "";
     S.todoDraftDate = due;
     render();
-    toast(`Added to ${BUCKET_LABEL[bucketOf(t, todoBounds())]}`);
+    toast(bucketOf(t, todoBounds()) === "overdue" ? "Added to Overdue" : "To-do added");
     const n = $("#tadd-title"); n && n.focus();
   } catch(err){ toast("Couldn't save: " + err.message, 5000); }
 }
@@ -1042,7 +1027,8 @@ document.addEventListener("click", async ev => {
   const g = id ? S.goals.find(x => x.id === id) : null;
   if (act !== "menu" && pop) pop.classList.add("hidden");
   switch (act){
-    case "year": S.year += Number(b.dataset.d); S.month = S.year === today.getFullYear() ? today.getMonth()+1 : 1; S.week = defaultWeek(S.year); await load(); break;
+    case "year": if (Number(b.dataset.y) === S.year) break;
+      S.year = Number(b.dataset.y); S.month = S.year === today.getFullYear() ? today.getMonth()+1 : 1; S.week = defaultWeek(S.year); await load(); break;
     case "month": S.month = m; render(); break;
     case "week": {
       const d = Number(b.dataset.d);

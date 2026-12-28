@@ -23,7 +23,7 @@ A personal goal, habit and to-do tracker that works on phone, tablet and compute
 
 ### To-do list
 - Add items with an optional deadline, using the shortcuts **Today**, **Tomorrow**, **End of week**, **End of month** and **No deadline**, or any date.
-- Items sort themselves into **Today** (including overdue items), **This week**, **This month** and **Other**, and move along as the days pass.
+- Two sections, **Overdue** and **To-do**, each sorted by deadline. Items move to Overdue on their own once their date passes.
 - Check items off with undo; completed items collapse into their own section.
 - The tab shows a count of what's due today.
 
